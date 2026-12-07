@@ -41,7 +41,7 @@ jobs/queue/proxy: checkpace domain instanceid jobs/queue security support
 jobs/queue/sites: checkpace config domain instanceid jobs/queue support
 jobs/runtime: abuseipdb config database domain instanceid ipgeolocation support
 jobs/scraper: blacklist checkpace config database domain geolite jobs/queue/proxy jobs/queue/sites scrapestore support
-judgestore: api/dto domain platform/pg
+judgestore: api/dto config domain platform/pg
 mail: domain platform/pg support
 platform/envvar:
 platform/pg: support
@@ -58,4 +58,4 @@ testkit/db: api/dto domain platform/schema security
 tools/movecheck:
 tools/onboarding:
 tools/sqllog:
-workspace: api/dto checkerconfig checkpace config domain platform/pg platform/schema
+workspace: api/dto checkerconfig checkpace config domain judgestore platform/pg platform/schema

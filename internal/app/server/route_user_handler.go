@@ -137,7 +137,8 @@ func registerUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	go bootstrap.AddDefaultJudgesToWorkspaces()
+	// The personal workspace got its default judges when it was created.
+	bootstrap.RefreshWorkspaceJudges(workspaceAccess.WorkspaceID)
 	registrationWarning := ""
 	sites, err := scrapestore.SaveScrapingSourcesOfUsers(workspaceAccess.WorkspaceID, cfg.Scraper.ScrapeSites)
 	if err != nil {

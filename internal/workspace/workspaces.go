@@ -12,6 +12,7 @@ import (
 	"maglane/internal/checkpace"
 	"maglane/internal/config"
 	"maglane/internal/domain"
+	"maglane/internal/judgestore"
 	"maglane/internal/platform/pg"
 	"maglane/internal/platform/schema"
 
@@ -78,6 +79,8 @@ func ResolveWorkspaceAccess(userID, requestedWorkspaceID uint) (WorkspaceAccess,
 	}, nil
 }
 
+// CreatePersonalWorkspaceForUser creates the user's personal workspace inside tx,
+// including the default judges.
 func CreatePersonalWorkspaceForUser(tx *gorm.DB, user domain.User) (domain.Workspace, error) {
 	if tx == nil {
 		tx = pg.DB
@@ -130,12 +133,15 @@ func CreatePersonalWorkspaceForUser(tx *gorm.DB, user domain.User) (domain.Works
 	if err := tx.Create(&subscription).Error; err != nil {
 		return domain.Workspace{}, err
 	}
+	if _, err := judgestore.AttachDefaultJudgesIfNone(tx, workspace.ID, judgestore.ConfiguredDefaultJudges()); err != nil {
+		return domain.Workspace{}, err
+	}
 	workspace.Subscription = subscription
 	return workspace, nil
 }
 
-// CreateWorkspace creates a workspace owned by userID and returns it with
-// allowance usage from snapshot as in ListWorkspaces.
+// CreateWorkspace creates a workspace owned by userID, with the default judges,
+// and returns it with allowance usage from snapshot as in ListWorkspaces.
 func CreateWorkspace(userID uint, name string, snapshot *checkpace.Snapshot) (dto.Workspace, error) {
 	name = normalizeWorkspaceName(name)
 	if name == "" {
@@ -145,6 +151,7 @@ func CreateWorkspace(userID uint, name string, snapshot *checkpace.Snapshot) (dt
 		return dto.Workspace{}, errors.New("workspace name is too long")
 	}
 
+	defaults := judgestore.ConfiguredDefaultJudges()
 	var result dto.Workspace
 	err := pg.DB.Transaction(func(tx *gorm.DB) error {
 		var user domain.User
@@ -178,6 +185,9 @@ func CreateWorkspace(userID uint, name string, snapshot *checkpace.Snapshot) (dt
 		subscription := schema.DefaultWorkspaceSubscription(user.Role)
 		subscription.WorkspaceID = workspace.ID
 		if err := tx.Create(&subscription).Error; err != nil {
+			return err
+		}
+		if _, err := judgestore.AttachDefaultJudgesIfNone(tx, workspace.ID, defaults); err != nil {
 			return err
 		}
 		workspace.Subscription = subscription
