@@ -1,8 +1,12 @@
 # Maglane Backend
 
-The Go backend for [Maglane](https://maglane.io/), a self-hosted proxy manager.
-It provides the REST and GraphQL APIs, background jobs, proxy checking,
-scraping, reputation calculation, and rotating proxy listeners.
+The Go backend for [Maglane](https://maglane.io/), a self-hosted proxy manager
+that collects, checks, and rotates proxies. It provides the REST and GraphQL
+APIs, background jobs, proxy checking, scraping, reputation calculation, and
+rotating proxy listeners.
+
+Installation, the local demo, issues, and discussions are in the main
+repository, [maglane-io/maglane](https://github.com/maglane-io/maglane).
 
 ## Requirements
 
@@ -64,7 +68,7 @@ fixtures. API-created rotators are saved without opening TCP or UDP listeners.
 Restart with fixture mode disabled to activate them. Production mode rejects
 both seeding and fixture startup.
 
-See the [local development guide](https://maglane.io/docs/getting-started/local-development)
+See the [local development guide](https://maglane.io/docs/getting-started/local-development/)
 for the reset workflow and account permissions.
 
 ## Database migrations
@@ -146,6 +150,11 @@ updating the `latest` tag.
 - [Frontend](https://github.com/maglane-io/maglane-frontend)
 - [Website](https://github.com/maglane-io/maglane-website)
 - [Documentation](https://github.com/maglane-io/maglane-docs)
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for local checks and pull request
+guidelines.
 
 ## License
 
