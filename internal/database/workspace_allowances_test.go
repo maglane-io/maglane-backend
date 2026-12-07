@@ -398,6 +398,16 @@ func TestTagRuleCountsStopWhenTheLoadBudgetIsUsedUp(t *testing.T) {
 	}
 }
 
+// A load with oneCountBudget has time to start one count. Every query of a
+// count takes slowCountQuery, longer than the budget, so the load ends after
+// that count. The budget leaves room for a short stall of the test process
+// before the first count; with a budget of one millisecond such a stall left
+// a load without a count.
+const (
+	oneCountBudget = 20 * time.Millisecond
+	slowCountQuery = oneCountBudget + 5*time.Millisecond
+)
+
 // Counts that do not fit into one load must not always leave out the same
 // workspaces. The one that has waited longest is counted first, so every
 // workspace gets its turn however many there are.
@@ -420,7 +430,7 @@ func TestTagRuleCountsTakeTurnsAcrossLoads(t *testing.T) {
 	})
 	// Every count query takes longer than the budget of a load, so each load
 	// has time for one workspace.
-	if err := db.Callback().Query().After("gorm:query").Register("test:slow-count", func(*gorm.DB) { time.Sleep(time.Millisecond) }); err != nil {
+	if err := db.Callback().Query().After("gorm:query").Register("test:slow-count", func(*gorm.DB) { time.Sleep(slowCountQuery) }); err != nil {
 		t.Fatal(err)
 	}
 	start := time.Now()
@@ -437,13 +447,13 @@ func TestTagRuleCountsTakeTurnsAcrossLoads(t *testing.T) {
 	// only one fits into a load: the same ten workspaces must not take every
 	// turn.
 	for load := 0; load < workspaces; load++ {
-		refreshPlanDeltas(db, ids, usage, start.Add(time.Duration(load)*time.Minute), time.Now().Add(time.Millisecond))
+		refreshPlanDeltas(db, ids, usage, start.Add(time.Duration(load)*time.Minute), time.Now().Add(oneCountBudget))
 		if got := counted(); got != load+1 {
 			t.Fatalf("after %d loads %d workspaces were counted", load+1, got)
 		}
 	}
 	// Afterwards the workspace counted first is the one that waited longest.
-	refreshPlanDeltas(db, ids, usage, start.Add(workspaces*time.Minute), time.Now().Add(time.Millisecond))
+	refreshPlanDeltas(db, ids, usage, start.Add(workspaces*time.Minute), time.Now().Add(oneCountBudget))
 	first, second := loadPlanDelta(1).computedAt, loadPlanDelta(2).computedAt
 	if !first.Equal(start.Add(workspaces*time.Minute)) || !second.Equal(start.Add(time.Minute)) {
 		t.Fatalf("the second round counted workspace 1 at %s and workspace 2 at %s", first.Sub(start), second.Sub(start))
@@ -469,20 +479,20 @@ func TestRouteChangesKeepAWorkspacesTurnAndItsWaitAfterAFailedCount(t *testing.T
 		}
 	})
 	// Every load has time for one count.
-	if err := db.Callback().Query().After("gorm:query").Register("test:slow-count", func(*gorm.DB) { time.Sleep(3 * time.Millisecond) }); err != nil {
+	if err := db.Callback().Query().After("gorm:query").Register("test:slow-count", func(*gorm.DB) { time.Sleep(slowCountQuery) }); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
 	for load := 0; load < 2; load++ {
 		invalidatePlanDeltas(ids[0])
-		refreshPlanDeltas(db, ids, usage, now.Add(time.Duration(load)*time.Minute), time.Now().Add(time.Millisecond))
+		refreshPlanDeltas(db, ids, usage, now.Add(time.Duration(load)*time.Minute), time.Now().Add(oneCountBudget))
 	}
 	if !loadPlanDelta(ids[1]).known {
 		t.Fatal("a workspace whose routes change before every load took the other workspace's turn")
 	}
 	// The changed workspace is counted again when its turn comes.
 	invalidatePlanDeltas(ids[0])
-	refreshPlanDeltas(db, ids, usage, now.Add(2*time.Minute), time.Now().Add(time.Millisecond))
+	refreshPlanDeltas(db, ids, usage, now.Add(2*time.Minute), time.Now().Add(oneCountBudget))
 	if entry := loadPlanDelta(ids[0]); entry.changed || !entry.computedAt.Equal(now.Add(2*time.Minute)) {
 		t.Fatalf("the changed workspace was not counted again: %+v", entry)
 	}
