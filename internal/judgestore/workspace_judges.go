@@ -1,7 +1,6 @@
 package judgestore
 
 import (
-	"gorm.io/gorm/clause"
 	"time"
 
 	"maglane/internal/api/dto"
@@ -13,31 +12,6 @@ func GetWorkspacesThatDontHaveJudges() []domain.Workspace {
 	var workspaces []domain.Workspace
 	pg.DB.Where("id NOT IN (SELECT DISTINCT workspace_id FROM user_judges)").Find(&workspaces)
 	return workspaces
-}
-
-func AddWorkspaceJudgesRelation(workspaces []domain.Workspace, judges []*domain.JudgeWithRegex) error {
-	var workspaceJudges []domain.WorkspaceJudge
-
-	for _, workspace := range workspaces {
-		for _, judge := range judges {
-			workspaceJudges = append(workspaceJudges, domain.WorkspaceJudge{
-				WorkspaceID: workspace.ID,
-				JudgeID:     judge.Judge.ID,
-				Regex:       judge.Regex,
-			})
-		}
-	}
-
-	if len(workspaceJudges) > 0 {
-		if err := pg.DB.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "workspace_id"}, {Name: "judge_id"}},
-			DoNothing: true,
-		}).Create(&workspaceJudges).Error; err != nil {
-			return err
-		}
-	}
-
-	return nil
 }
 
 func GetAllWorkspaceJudgeRelations() ([]domain.WorkspaceJudge, []domain.JudgeWithRegex) {
@@ -92,6 +66,17 @@ func GetWorkspaceJudges(workspaceID uint) []dto.SimpleWorkspaceJudge {
 }
 
 func GetWorkspaceJudgesWithRegex(workspaceID uint) ([]domain.JudgeWithRegex, error) {
+	return workspaceJudgesWithRegex(workspaceID, true)
+}
+
+// LoadWorkspaceJudges returns a workspace's judges like
+// GetWorkspaceJudgesWithRegex but without DNS lookups. Judge.GetIp falls back
+// to the hostname until the judge routine resolves the address.
+func LoadWorkspaceJudges(workspaceID uint) ([]domain.JudgeWithRegex, error) {
+	return workspaceJudgesWithRegex(workspaceID, false)
+}
+
+func workspaceJudgesWithRegex(workspaceID uint, resolveIPs bool) ([]domain.JudgeWithRegex, error) {
 	var rows []struct {
 		ID         uint      `gorm:"column:id"`
 		FullString string    `gorm:"column:full_string"`
@@ -115,7 +100,9 @@ func GetWorkspaceJudgesWithRegex(workspaceID uint) ([]domain.JudgeWithRegex, err
 			CreatedAt:  row.CreatedAt,
 		}
 		judge.SetUp()
-		judge.UpdateIp()
+		if resolveIPs {
+			judge.UpdateIp()
+		}
 		result = append(result, domain.JudgeWithRegex{
 			Judge: judge,
 			Regex: row.Regex,

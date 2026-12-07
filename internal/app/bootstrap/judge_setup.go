@@ -1,11 +1,10 @@
 package bootstrap
 
 import (
+	"maglane/internal/checkerconfig"
 	"maglane/internal/config"
-	"maglane/internal/domain"
 	"maglane/internal/jobs/checker/judges"
 	"maglane/internal/judgestore"
-	"maglane/internal/support"
 	"sync"
 
 	"github.com/charmbracelet/log"
@@ -13,76 +12,51 @@ import (
 
 var addDefaultJudgeMutex sync.Mutex
 
-// AddDefaultJudgesToWorkspaces assigns default judges to workspaces that have none.
+// AddDefaultJudgesToWorkspaces gives the default judges to workspaces that have
+// none. It runs at startup; new workspaces get the defaults when they are
+// created. Each workspace is decided in its own transaction under the workspace
+// row lock, so a judge list saved in the meantime is never mixed with the
+// defaults.
 func AddDefaultJudgesToWorkspaces() {
 	addDefaultJudgeMutex.Lock()
 	defer addDefaultJudgeMutex.Unlock()
 
-	cfg := config.GetConfig()
-	workspaces := judgestore.GetWorkspacesThatDontHaveJudges()
-
-	judgesWithRegex := make([]*domain.JudgeWithRegex, 0, len(cfg.Checker.Judges))
-	judgeList := make([]*domain.Judge, 0, len(cfg.Checker.Judges))
-
-	for _, judge := range cfg.Checker.Judges {
-		if config.IsWebsiteBlocked(judge.URL) {
-			log.Info("Skipping default judge because website is blocked", "url", judge.URL)
-			continue
-		}
-
-		entry := &domain.JudgeWithRegex{
-			Judge: &domain.Judge{
-				FullString: judge.URL,
-			},
-			Regex: judge.Regex,
-		}
-
-		judgeList = append(judgeList, entry.Judge)
-		judgesWithRegex = append(judgesWithRegex, entry)
-
-		err := entry.Judge.SetUp()
-		if err != nil {
-			log.Error("Error setting up judge", "error", err)
-		}
-		entry.Judge.UpdateIp()
-	}
-
-	if len(judgesWithRegex) == 0 {
+	defaults := judgestore.ConfiguredDefaultJudges()
+	if len(defaults) == 0 {
 		log.Info("No default judges added; all entries were blocked or missing")
 		return
 	}
+	candidates := judgestore.GetWorkspacesThatDontHaveJudges()
+	workspaceIDs := make([]uint, len(candidates))
+	for i, workspace := range candidates {
+		workspaceIDs[i] = workspace.ID
+	}
+	RefreshWorkspaceJudges(judgestore.AttachDefaultJudgesToWorkspaces(workspaceIDs, defaults)...)
+}
 
-	jwr := judgestore.GetJudgesRegexFromString(judgeList) // Get ids
-	if len(jwr) == 0 {
-		err := judgestore.AddJudges(judgeList) // Sets id too
+// RefreshWorkspaceJudges reloads each workspace's judges into the judge cache
+// and then refreshes its checker settings.
+func RefreshWorkspaceJudges(workspaceIDs ...uint) {
+	for _, workspaceID := range ReloadWorkspaceJudgeCache(workspaceIDs...) {
+		checkerconfig.Notify(workspaceID)
+	}
+}
+
+// ReloadWorkspaceJudgeCache replaces each workspace's cached judges with the
+// ones stored in the database, without DNS lookups, and returns the workspaces
+// it reloaded. Use it when the checker settings were already refreshed.
+func ReloadWorkspaceJudgeCache(workspaceIDs ...uint) []uint {
+	reloaded := make([]uint, 0, len(workspaceIDs))
+	for _, workspaceID := range workspaceIDs {
+		loaded, err := judgestore.LoadWorkspaceJudges(workspaceID)
 		if err != nil {
-			judgestore.GetJudgesFromString(judgeList) // Sets id if not added judgeList
+			log.Warn("Failed to reload workspace judge cache", "workspace_id", workspaceID, "error", err)
+			continue
 		}
-
-		for i, judge := range judgeList {
-			setUpAndUpdateJudgeIp(judge)
-			judgesWithRegex[i].Judge = judge
-		}
-	} else {
-		judgesWithRegex = jwr
-
-		for _, judge := range judgesWithRegex {
-			setUpAndUpdateJudgeIp(judge.Judge)
-		}
+		judges.SetWorkspaceJudges(workspaceID, loaded)
+		reloaded = append(reloaded, workspaceID)
 	}
-
-	err := judgestore.AddWorkspaceJudgesRelation(workspaces, judgesWithRegex)
-	if err != nil {
-		// Keep the historical log message for existing log consumers.
-		log.Error("Error adding user judgeList to database", "error", err)
-	} else {
-		judgesNonPointer := make([]domain.JudgeWithRegex, len(judgesWithRegex))
-		for i, j := range judgesWithRegex {
-			judgesNonPointer[i] = *j
-		}
-
-		judges.AddJudgesToWorkspaces(support.GetWorkspaceIDsFromList(workspaces), judgesNonPointer)
-	}
+	return reloaded
 }
 
 func addJudgeRelationsToCache() {
@@ -99,9 +73,4 @@ func addJudgeRelationsToCache() {
 			}
 		}
 	}
-}
-
-func setUpAndUpdateJudgeIp(judge *domain.Judge) {
-	judge.SetUp()
-	judge.UpdateIp()
 }

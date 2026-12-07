@@ -52,7 +52,9 @@ func (p pacedRoutes) createWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	go bootstrap.AddDefaultJudgesToWorkspaces()
+	// CreateWorkspace stored the default judges and refreshed the checker
+	// settings.
+	bootstrap.ReloadWorkspaceJudgeCache(workspace.ID)
 	defaultSites, sitesErr := scrapestore.SaveScrapingSourcesOfUsers(workspace.ID, config.GetConfig().Scraper.ScrapeSites)
 	if sitesErr != nil {
 		log.Warn("Could not add default scraping sources to workspace", "workspace_id", workspace.ID, "error", sitesErr)
