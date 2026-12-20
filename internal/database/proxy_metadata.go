@@ -4,13 +4,20 @@ import (
 	"fmt"
 	"strings"
 
+	"maglane/internal/domain"
+
 	"gorm.io/gorm"
 )
 
 type ProxyMetadataUpdate struct {
+	domain.ProxyGeo
 	ID            uint64
 	Country       string
 	EstimatedType string
+}
+
+func MetadataFor(p domain.Proxy) ProxyMetadataUpdate {
+	return ProxyMetadataUpdate{ID: p.ID, Country: p.Country, EstimatedType: p.EstimatedType, ProxyGeo: p.ProxyGeo}
 }
 
 type ProxyMetadataProvider uint8
@@ -28,18 +35,18 @@ func UpdateProxyMetadataBatch(tx *gorm.DB, batch []ProxyMetadataUpdate, provider
 	}
 
 	values := make([]string, len(batch))
-	args := make([]any, 0, len(batch)*3)
+	args := make([]any, 0, len(batch)*6)
 	for i, proxy := range batch {
-		values[i] = "(?::bigint, ?::text, ?::text)"
-		args = append(args, proxy.ID, proxy.Country, proxy.EstimatedType)
+		values[i] = "(?::bigint, ?::text, ?::text, ?::text, ?::text, ?::text)"
+		args = append(args, proxy.ID, proxy.Country, proxy.EstimatedType, proxy.City, proxy.Region, proxy.ISP)
 	}
 
 	query := fmt.Sprintf(`UPDATE proxies AS p
 SET country = tmp.country,
-    estimated_type = tmp.estimated_type
-FROM (VALUES %s) AS tmp(id, country, estimated_type)
+    estimated_type = tmp.estimated_type, city = tmp.city, region = tmp.region, isp = tmp.isp
+FROM (VALUES %s) AS tmp(id, country, estimated_type, city, region, isp)
 WHERE p.id = tmp.id
-  AND (p.country, p.estimated_type) IS DISTINCT FROM (tmp.country, tmp.estimated_type)`, strings.Join(values, ","))
+  AND (p.country, p.estimated_type, p.city, p.region, p.isp) IS DISTINCT FROM (tmp.country, tmp.estimated_type, tmp.city, tmp.region, tmp.isp)`, strings.Join(values, ","))
 	switch provider {
 	case LocalProxyMetadata:
 		guard, guardArgs := ipGeolocationMetadataGuard("tmp")

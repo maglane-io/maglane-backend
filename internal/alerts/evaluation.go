@@ -60,15 +60,7 @@ func loadAlertCheckAggregates(tx *gorm.DB, workspaceIDs []uint, now time.Time) (
 	return result, err
 }
 
-type alertRotator struct {
-	ID               uint64
-	WorkspaceID      uint
-	Name             string
-	ProtocolID       int
-	ReputationLabels domain.StringList
-	UptimeFilterType string
-	UptimePercentage *float64
-}
+type alertRotator = domain.RotatingProxy
 
 // EvaluateAlerts reads existing projections/history and commits only rule state
 // and incident transitions. It adds zero operations to individual proxy checks.
@@ -165,7 +157,7 @@ func evaluateAlerts(ctx context.Context, now time.Time, config alertEvaluationCo
 		workspaces[workspace.ID] = workspace
 	}
 	var rotatorRows []alertRotator
-	if err := tx.Model(&domain.RotatingProxy{}).Select("id", "workspace_id", "name", "protocol_id", "reputation_labels", "uptime_filter_type", "uptime_percentage").Where("workspace_id IN ?", workspaceIDs).Scan(&rotatorRows).Error; err != nil {
+	if err := tx.Model(&domain.RotatingProxy{}).Select("id", "workspace_id", "name", "protocol_id", "filters", "reputation_labels", "uptime_filter_type", "uptime_percentage").Where("workspace_id IN ?", workspaceIDs).Scan(&rotatorRows).Error; err != nil {
 		return err
 	}
 	rotators := map[uint64]alertRotator{}
@@ -247,7 +239,7 @@ func evaluateAlerts(ctx context.Context, now time.Time, config alertEvaluationCo
 				}
 				cacheKey := "workspace"
 				if rotator != nil {
-					cacheKey = evidence.BuildAliveProxyCacheKey(rotator.ProtocolID, rotator.ReputationLabels.Clone(), rotator.UptimeFilterType, rotator.UptimePercentage)
+					cacheKey = evidence.BuildAliveProxyCacheKey(rotator)
 				}
 				var cached bool
 				observation, cached = counts[cacheKey]
@@ -443,7 +435,7 @@ func observeUsableAlertRoutes(tx *gorm.DB, workspace domain.Workspace, rotator *
 	}
 	var count int64
 	if rotator != nil {
-		value, err := evidence.CountAliveProxiesForProtocol(tx, workspace.ID, rotator.ProtocolID, rotator.ReputationLabels.Clone(), rotator.UptimeFilterType, rotator.UptimePercentage)
+		value, err := evidence.CountAliveProxiesForProtocol(tx, rotator)
 		if err != nil {
 			return AlertObservation{UnknownReason: "Route measurements are unavailable"}
 		}

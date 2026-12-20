@@ -19,6 +19,8 @@ const Endpoint = "https://api.ipgeolocation.io/v3/ipgeo"
 type Result struct {
 	IP       string `json:"ip"`
 	Location struct {
+		City        string `json:"city"`
+		Region      string `json:"state_prov"`
 		CountryCode string `json:"country_code2"`
 		CountryName string `json:"country_name"`
 	} `json:"location"`

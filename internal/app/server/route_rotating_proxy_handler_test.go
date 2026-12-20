@@ -136,3 +136,39 @@ func TestFormatRotatingProxyListenAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestReplaceRotatorFilters(t *testing.T) {
+	setupUserRegistrationTestDB(t)
+	if err := pg.DB.AutoMigrate(&domain.RotatingProxy{}); err != nil {
+		t.Fatal(err)
+	}
+	_, workspace := createWorkspaceMiddlewareTestUser(t, "pool-filters@example.test")
+	if err := pg.DB.Create(&domain.Protocol{ID: 1, Name: "http"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	r := domain.RotatingProxy{WorkspaceID: workspace.ID, Name: "filtered", ProtocolID: 1, ListenPort: 9001}
+	if err := pg.DB.Create(&r).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		body   string
+		status int
+	}{
+		{`{}`, 400}, {`{"filters":null}`, 400}, {`{"filters":{"max_check_age_minutes":0}}`, 400},
+		{`{"filters":{"locations":[{"country":"France","ctiy":"Paris"}]}}`, 400},
+		{`{"filters":{"has_auth":false,"locations":[{"country":"France","city":"Paris"}]}}`, 204},
+	} {
+		request := httptest.NewRequest(http.MethodPut, "/", bytes.NewBufferString(tc.body))
+		request.SetPathValue("id", strconv.FormatUint(r.ID, 10))
+		request = request.WithContext(context.WithValue(request.Context(), workspaceContextKey{}, workspaces.WorkspaceAccess{WorkspaceID: workspace.ID}))
+		response := httptest.NewRecorder()
+		replaceRotatorFilters(response, request)
+		if response.Code != tc.status {
+			t.Fatalf("body %s: got %d %s", tc.body, response.Code, response.Body.String())
+		}
+	}
+	saved, err := database.GetRotatingProxyByID(r.ID)
+	if err != nil || saved.Filters.HasAuth == nil || *saved.Filters.HasAuth || len(saved.Filters.Locations) != 1 || saved.Filters.Locations[0].City != "paris" {
+		t.Fatalf("filters missing after update: %+v %v", saved, err)
+	}
+}

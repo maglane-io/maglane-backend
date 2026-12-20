@@ -98,6 +98,9 @@ func CreateRotatingProxy(workspaceID uint, payload dto.RotatingProxyCreateReques
 		return nil, err
 	}
 
+	if err := payload.Filters.Normalize(); err != nil {
+		return nil, err
+	}
 	var result *dto.RotatingProxy
 
 	err = pg.DB.Transaction(func(tx *gorm.DB) error {
@@ -123,7 +126,10 @@ func CreateRotatingProxy(workspaceID uint, payload dto.RotatingProxyCreateReques
 			}
 			return err
 		}
-		filters := evidence.SanitizeRotatorReputationLabels(payload.ReputationLabels)
+		if err := RequireProxyTags(tx, workspaceID, payload.Filters.TagIDs); err != nil {
+			return err
+		}
+		labels := evidence.SanitizeRotatorReputationLabels(payload.ReputationLabels)
 
 		entity := domain.RotatingProxy{
 			WorkspaceID:             workspaceID,
@@ -136,11 +142,12 @@ func CreateRotatingProxy(workspaceID uint, payload dto.RotatingProxyCreateReques
 			TransportProtocol:       transportProtocol,
 			ListenTransportProtocol: listenTransportProtocol,
 			UptimeFilterType:        uptimeFilterType,
-			UptimePercentage:        cloneFloat64Ptr(uptimePercentage),
+			UptimePercentage:        uptimePercentage,
 			AuthRequired:            payload.AuthRequired,
 			AuthUsername:            strings.TrimSpace(payload.AuthUsername),
 			AuthPassword:            payload.AuthPassword,
-			ReputationLabels:        domain.StringList(filters),
+			Filters:                 payload.Filters,
+			ReputationLabels:        domain.StringList(labels),
 		}
 
 		listenPort, err := allocateListenPort(tx, instanceID)
@@ -156,7 +163,7 @@ func CreateRotatingProxy(workspaceID uint, payload dto.RotatingProxyCreateReques
 			return err
 		}
 
-		aliveCount, err := evidence.CountAliveProxiesForProtocol(tx, workspaceID, proxyProtocol.ID, filters, uptimeFilterType, uptimePercentage)
+		aliveCount, err := evidence.CountAliveProxiesForProtocol(tx, &entity)
 		if err != nil {
 			return err
 		}
@@ -172,13 +179,14 @@ func CreateRotatingProxy(workspaceID uint, payload dto.RotatingProxyCreateReques
 			TransportProtocol:       transportProtocol,
 			ListenTransportProtocol: listenTransportProtocol,
 			UptimeFilterType:        uptimeFilterType,
-			UptimePercentage:        cloneFloat64Ptr(uptimePercentage),
+			UptimePercentage:        uptimePercentage,
 			AliveProxyCount:         aliveCount,
 			ListenPort:              entity.ListenPort,
 			AuthRequired:            entity.AuthRequired,
 			AuthUsername:            entity.AuthUsername,
 			AuthPassword:            strings.TrimSpace(payload.AuthPassword),
-			ReputationLabels:        filters,
+			Filters:                 entity.Filters,
+			ReputationLabels:        labels,
 			CreatedAt:               entity.CreatedAt,
 		}
 
@@ -219,28 +227,7 @@ func ListRotatingProxies(workspaceID uint) ([]dto.RotatingProxy, error) {
 
 	for _, row := range rows {
 		normalizeRotatingProxyProtocols(&row)
-		protocolName := row.Protocol.Name
-		listenProtocol := row.ListenProtocol.Name
-		transportProtocol := support.NormalizeTransportProtocol(row.TransportProtocol)
-		listenTransportProtocol := support.NormalizeTransportProtocol(row.ListenTransportProtocol)
-		if strings.TrimSpace(row.ListenTransportProtocol) == "" {
-			listenTransportProtocol = transportProtocol
-		}
-		labels := evidence.SanitizeRotatorReputationLabels(row.ReputationLabels.Clone())
-		uptimeFilterType, uptimePercentage := evidence.NormalizeRotatorUptimeFilter(row.UptimeFilterType, row.UptimePercentage)
-		instanceID := strings.TrimSpace(row.InstanceID)
-		if instanceID == "" {
-			instanceID = support.GetInstanceID()
-		}
-		instanceName := strings.TrimSpace(row.InstanceName)
-		if instanceName == "" {
-			instanceName = instanceID
-		}
-		instanceRegion := strings.TrimSpace(row.InstanceRegion)
-		if instanceRegion == "" {
-			instanceRegion = defaultInstanceRegion
-		}
-		aliveCount, err := getAliveProxyCountCached(workspaceID, row.ProtocolID, labels, uptimeFilterType, uptimePercentage, protocolCache)
+		aliveCount, err := getAliveProxyCountCached(&row, protocolCache)
 		if err != nil {
 			return nil, err
 		}
@@ -256,15 +243,15 @@ func ListRotatingProxies(workspaceID uint) ([]dto.RotatingProxy, error) {
 		result = append(result, dto.RotatingProxy{
 			ID:                      row.ID,
 			Name:                    row.Name,
-			InstanceID:              instanceID,
-			InstanceName:            instanceName,
-			InstanceRegion:          instanceRegion,
-			Protocol:                protocolName,
-			ListenProtocol:          listenProtocol,
-			TransportProtocol:       transportProtocol,
-			ListenTransportProtocol: listenTransportProtocol,
-			UptimeFilterType:        uptimeFilterType,
-			UptimePercentage:        cloneFloat64Ptr(uptimePercentage),
+			InstanceID:              strings.TrimSpace(row.InstanceID),
+			InstanceName:            strings.TrimSpace(row.InstanceName),
+			InstanceRegion:          strings.TrimSpace(row.InstanceRegion),
+			Protocol:                row.Protocol.Name,
+			ListenProtocol:          row.ListenProtocol.Name,
+			TransportProtocol:       row.TransportProtocol,
+			ListenTransportProtocol: row.ListenTransportProtocol,
+			UptimeFilterType:        row.UptimeFilterType,
+			UptimePercentage:        row.UptimePercentage,
 			AliveProxyCount:         aliveCount,
 			ListenPort:              row.ListenPort,
 			AuthRequired:            row.AuthRequired,
@@ -272,12 +259,37 @@ func ListRotatingProxies(workspaceID uint) ([]dto.RotatingProxy, error) {
 			AuthPassword:            row.AuthPassword,
 			LastRotationAt:          row.LastRotationAt,
 			LastServedProxy:         lastProxy,
-			ReputationLabels:        labels,
+			Filters:                 row.Filters,
+			ReputationLabels:        evidence.SanitizeRotatorReputationLabels(row.ReputationLabels),
 			CreatedAt:               row.CreatedAt,
 		})
 	}
 
 	return result, nil
+}
+
+// Update only the pool. The listener reads this row on its next selection.
+func ReplaceRotatorFilters(workspaceID uint, id uint64, filters dto.RotatorFilters) error {
+	if pg.DB == nil {
+		return fmt.Errorf("rotating proxy: database connection was not initialised")
+	}
+	if err := filters.Normalize(); err != nil {
+		return err
+	}
+	return pg.DB.Transaction(func(tx *gorm.DB) error {
+		if err := RequireProxyTags(tx, workspaceID, filters.TagIDs); err != nil {
+			return err
+		}
+		result := tx.Model(&domain.RotatingProxy{}).Where("workspace_id = ? AND id = ?", workspaceID, id).
+			Select("Filters").Updates(&domain.RotatingProxy{Filters: filters})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return ErrRotatingProxyNotFound
+		}
+		return nil
+	})
 }
 
 func DeleteRotatingProxy(workspaceID uint, rotatingProxyID uint64) error {
@@ -338,9 +350,7 @@ func GetNextRotatingProxy(workspaceID uint, rotatingProxyID uint64) (*dto.Rotati
 			return err
 		}
 
-		labels := evidence.SanitizeRotatorReputationLabels(entity.ReputationLabels.Clone())
-		uptimeFilterType, uptimePercentage := evidence.NormalizeRotatorUptimeFilter(entity.UptimeFilterType, entity.UptimePercentage)
-		selected, err := nextAliveProxyForProtocol(tx, workspaceID, entity.ProtocolID, labels, uptimeFilterType, uptimePercentage, entity.LastProxyID)
+		selected, err := nextAliveProxyForProtocol(tx, &entity)
 		if err != nil {
 			return err
 		}
@@ -378,13 +388,12 @@ func GetNextRotatingProxy(workspaceID uint, rotatingProxyID uint64) (*dto.Rotati
 	return result, nil
 }
 
-func getAliveProxyCountCached(workspaceID uint, protocolID int, labels []string, uptimeFilterType string, uptimePercentage *float64, cache map[string]int) (int, error) {
-	normLabels := evidence.SanitizeRotatorReputationLabels(labels)
-	cacheKey := evidence.BuildAliveProxyCacheKey(protocolID, normLabels, uptimeFilterType, uptimePercentage)
+func getAliveProxyCountCached(rotator *domain.RotatingProxy, cache map[string]int) (int, error) {
+	cacheKey := evidence.BuildAliveProxyCacheKey(rotator)
 	if count, ok := cache[cacheKey]; ok {
 		return count, nil
 	}
-	count, err := evidence.CountAliveProxiesForProtocol(pg.DB, workspaceID, protocolID, normLabels, uptimeFilterType, uptimePercentage)
+	count, err := evidence.CountAliveProxiesForProtocol(pg.DB, rotator)
 	if err != nil {
 		return 0, err
 	}
@@ -411,25 +420,9 @@ func getProxyAddressCached(workspaceID uint, proxyID uint64, cache map[uint64]st
 	return address, nil
 }
 
-func aliveProxiesForProtocol(tx *gorm.DB, workspaceID uint, protocolID int, labels []string, uptimeFilterType string, uptimePercentage *float64) ([]domain.Proxy, error) {
-	query := evidence.BuildAliveProxyQuery(tx, workspaceID, protocolID, labels, uptimeFilterType, uptimePercentage)
-
-	var proxies []domain.Proxy
-	err := query.
-		Order("proxies.id").
-		Find(&proxies).Error
-	if err != nil {
-		return nil, err
-	}
-	if err := hydrateProxyCredentials(tx, proxies, workspaceID); err != nil {
-		return nil, err
-	}
-
-	return proxies, nil
-}
-
-func nextAliveProxyForProtocol(tx *gorm.DB, workspaceID uint, protocolID int, labels []string, uptimeFilterType string, uptimePercentage *float64, lastProxyID *uint64) (*domain.Proxy, error) {
-	baseQuery := evidence.BuildAliveProxyQuery(tx, workspaceID, protocolID, labels, uptimeFilterType, uptimePercentage)
+func nextAliveProxyForProtocol(tx *gorm.DB, rotator *domain.RotatingProxy) (*domain.Proxy, error) {
+	workspaceID, lastProxyID := rotator.WorkspaceID, rotator.LastProxyID
+	baseQuery := evidence.BuildAliveProxyQuery(tx, rotator)
 
 	if lastProxyID != nil {
 		nextAfterCursor, err := fetchAliveProxyCandidate(baseQuery, *lastProxyID, true, workspaceID)
@@ -558,13 +551,6 @@ func validateRotatorUptimeFilter(rawType string, rawPercentage *float64) (string
 	return filterType, new(math.Round(value*10) / 10), nil
 }
 
-func cloneFloat64Ptr(value *float64) *float64 {
-	if value == nil {
-		return nil
-	}
-	return new(*value)
-}
-
 func GetAllRotatingProxies() ([]domain.RotatingProxy, error) {
 	if pg.DB == nil {
 		return nil, fmt.Errorf("rotating proxy: database connection was not initialised")
@@ -683,7 +669,7 @@ func normalizeRotatingProxyProtocols(rotator *domain.RotatingProxy) {
 	rotator.TransportProtocol = transportProtocol
 	rotator.ListenTransportProtocol = listenTransportProtocol
 	rotator.UptimeFilterType = uptimeFilterType
-	rotator.UptimePercentage = cloneFloat64Ptr(uptimePercentage)
+	rotator.UptimePercentage = uptimePercentage
 	if strings.TrimSpace(rotator.InstanceID) == "" {
 		rotator.InstanceID = support.GetInstanceID()
 	}

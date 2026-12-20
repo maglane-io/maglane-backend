@@ -136,6 +136,34 @@ func listRotatingProxyInstances(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+func replaceRotatorFilters(w http.ResponseWriter, r *http.Request) {
+	workspaceID, err := workspaceIDFromRequest(r)
+	if err != nil {
+		writeError(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	id, err := strconv.ParseUint(r.PathValue("id"), 10, 64)
+	if err != nil || id == 0 {
+		writeError(w, "Invalid rotating proxy id", http.StatusBadRequest)
+		return
+	}
+	var payload struct {
+		Filters *dto.RotatorFilters `json:"filters"`
+	}
+	if !decodeJSONBodyLimited(w, r, &payload, resolveJSONMaxBodyBytes()) {
+		return
+	}
+	if payload.Filters == nil {
+		writeError(w, "filters is required", http.StatusBadRequest)
+		return
+	}
+	if err := database.ReplaceRotatorFilters(workspaceID, id, *payload.Filters); err != nil {
+		writeRotatingProxyError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func deleteRotatingProxy(w http.ResponseWriter, r *http.Request) {
 	userID, err := workspaceIDFromRequest(r)
 	if err != nil {
@@ -196,7 +224,8 @@ func getNextRotatingProxy(w http.ResponseWriter, r *http.Request) {
 func writeRotatingProxyError(w http.ResponseWriter, err error) {
 	category := "internal"
 	switch {
-	case errors.Is(err, database.ErrRotatingProxyNameRequired),
+	case errors.Is(err, dto.ErrRotatorFilters), errors.Is(err, database.ErrProxyTagNotFound),
+		errors.Is(err, database.ErrRotatingProxyNameRequired),
 		errors.Is(err, database.ErrRotatingProxyNameTooLong),
 		errors.Is(err, database.ErrRotatingProxyProtocolMissing),
 		errors.Is(err, database.ErrRotatingProxyProtocolUnsupported),
@@ -219,26 +248,15 @@ func writeRotatingProxyError(w http.ResponseWriter, err error) {
 
 	recordRotatingProxyErrorMetric(category)
 
-	switch {
-	case errors.Is(err, database.ErrRotatingProxyNameRequired),
-		errors.Is(err, database.ErrRotatingProxyNameTooLong),
-		errors.Is(err, database.ErrRotatingProxyProtocolMissing),
-		errors.Is(err, database.ErrRotatingProxyProtocolUnsupported),
-		errors.Is(err, database.ErrRotatingProxyAuthUsernameNeeded),
-		errors.Is(err, database.ErrRotatingProxyAuthPasswordNeeded),
-		errors.Is(err, database.ErrRotatingProxyUptimeTypeInvalid),
-		errors.Is(err, database.ErrRotatingProxyUptimeTypeMissing),
-		errors.Is(err, database.ErrRotatingProxyUptimeValueMissing),
-		errors.Is(err, database.ErrRotatingProxyUptimeOutOfRange):
+	switch category {
+	case "validation":
 		writeError(w, err.Error(), http.StatusBadRequest)
-	case errors.Is(err, database.ErrRotatingProxyNameConflict):
+	case "conflict", "no_alive_proxies":
 		writeError(w, err.Error(), http.StatusConflict)
-	case errors.Is(err, database.ErrRotatingProxyPortExhausted):
+	case "port_exhausted":
 		writeError(w, err.Error(), http.StatusServiceUnavailable)
-	case errors.Is(err, database.ErrRotatingProxyNotFound):
+	case "not_found":
 		writeError(w, err.Error(), http.StatusNotFound)
-	case errors.Is(err, database.ErrRotatingProxyNoAliveProxies):
-		writeError(w, err.Error(), http.StatusConflict)
 	default:
 		writeError(w, "Internal server error", http.StatusInternalServerError)
 	}

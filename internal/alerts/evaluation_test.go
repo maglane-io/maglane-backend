@@ -237,3 +237,27 @@ func TestAlertRotatorMetadataIsWorkspaceScopedWithoutCountsOrCredentials(t *test
 		t.Fatal("empty metadata must encode as an empty array")
 	}
 }
+
+func TestRotatorRouteAlertsRespectDistinctFilters(t *testing.T) {
+	db := setupAlertsSQLite(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	w := domain.Workspace{Name: "Alert pools", CheckerGeneration: 1, CheckerHTTPKey: "current"}
+	alertMust(t, db.Create(&w).Error)
+	alertMust(t, db.Create(&domain.Protocol{ID: 1, Name: "http"}).Error)
+	p := domain.Proxy{IP: "192.0.2.1", Port: 8080}
+	alertMust(t, db.Create(&p).Error)
+	alertMust(t, db.Create(&domain.ManagedProxy{WorkspaceID: w.ID, ProxyID: p.ID}).Error)
+	alertMust(t, db.Create(&domain.ProxyLatestStatistic{WorkspaceID: w.ID, ProxyID: p.ID, ProtocolID: 1, TransportProtocol: "tcp", ConfigKey: "current", CheckedAt: now, StatisticID: 1, Alive: true}).Error)
+	for i, port := range []int{8080, 3128} {
+		r := domain.RotatingProxy{WorkspaceID: w.ID, Name: []string{"matching", "excluded"}[i], ProtocolID: 1, ListenPort: uint16(19001 + i), Filters: dto.RotatorFilters{Ports: []int{port}}}
+		alertMust(t, db.Create(&r).Error)
+		_, err := SaveAlertRule(context.Background(), w.ID, 0, dto.AlertRuleWrite{Name: r.Name, RotatorID: &r.ID, Metric: domain.AlertMetricUsableRoutes, Threshold: alertFloat(1), Enabled: true})
+		alertMust(t, err)
+	}
+	alertMust(t, EvaluateAlerts(context.Background(), now))
+	var rules []domain.AlertRule
+	alertMust(t, db.Order("id").Find(&rules).Error)
+	if len(rules) != 2 || rules[0].LastValue == nil || *rules[0].LastValue != 1 || rules[1].LastValue == nil || *rules[1].LastValue != 0 {
+		t.Fatalf("incorrect filtered pool measurements: %+v", rules)
+	}
+}

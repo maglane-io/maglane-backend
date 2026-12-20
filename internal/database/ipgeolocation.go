@@ -1,6 +1,7 @@
 package database
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -317,6 +318,8 @@ func CompleteIPGeolocationLookup(ctx context.Context, ip string, cfg config.IPGe
 				country = response.Result.Location.CountryCode
 			}
 			updates = map[string]any{
+				"city": response.Result.Location.City, "region": response.Result.Location.Region,
+				"isp":     cmp.Or(response.Result.Company.Name, response.Result.ASN.Organization),
 				"country": country, "estimated_type": response.Result.EstimatedType(), "payload": string(payload),
 				"security_included": cfg.IncludeSecurity, "checked_at": now, "expires_at": expires,
 				"next_lookup_at": expires, "policy": IPGeolocationPolicy(cfg), "apply_pending": true, "apply_cursor": 0,
@@ -361,7 +364,7 @@ func LoadIPGeolocationOverrides(ctx context.Context, proxies []domain.Proxy) (ma
 	defer cancel()
 	for start := 0; start < len(ips); start += ipGeolocationBatchSize {
 		var cached []domain.IPGeolocationLookup
-		if err := pg.DB.WithContext(lookupCtx).Select("ip", "country", "estimated_type", "checked_at", "expires_at", "security_included").
+		if err := pg.DB.WithContext(lookupCtx).Select("ip", "country", "estimated_type", "city", "region", "isp", "checked_at", "expires_at", "security_included").
 			Where("ip IN ? AND checked_at > ?", ips[start:min(start+ipGeolocationBatchSize, len(ips))], now.Add(-time.Duration(cfg.CacheHours)*time.Hour)).Find(&cached).Error; err != nil {
 			return nil, err
 		}
@@ -394,24 +397,19 @@ func ApplyIPGeolocationBatch(ctx context.Context, cfg config.IPGeolocationPlugin
 			return tx.Model(&row).Update("apply_pending", false).Error
 		}
 		var proxies []domain.Proxy
-		if err := tx.Select("id", "country", "estimated_type").Where("ip_address = ? AND id > ?", row.IP, row.ApplyCursor).
+		if err := tx.Select("id", "country", "estimated_type", "city", "region", "isp").Where("ip_address = ? AND id > ?", row.IP, row.ApplyCursor).
 			Order("id").Limit(ipGeolocationBatchSize).Find(&proxies).Error; err != nil {
 			return err
 		}
 		changed := make([]ProxyMetadataUpdate, 0, len(proxies))
 		for _, proxy := range proxies {
 			row.ApplyCursor = proxy.ID
-			country, proxyType := proxy.Country, proxy.EstimatedType
-			if row.Country != "" {
-				country = row.Country
-			}
-			if row.EstimatedType != "" {
-				proxyType = row.EstimatedType
-			}
-			if country == proxy.Country && proxyType == proxy.EstimatedType {
+			before := MetadataFor(proxy)
+			row.ApplyTo(&proxy)
+			if before == MetadataFor(proxy) {
 				continue
 			}
-			changed = append(changed, ProxyMetadataUpdate{ID: proxy.ID, Country: country, EstimatedType: proxyType})
+			changed = append(changed, MetadataFor(proxy))
 			ids = append(ids, proxy.ID)
 		}
 		if err := UpdateProxyMetadataBatch(tx, changed, ipGeolocationProxyMetadata); err != nil {
@@ -438,5 +436,6 @@ func ipGeolocationMetadataGuard(alias string) (string, []any) {
 		security = " AND ig.security_included = TRUE"
 	}
 	return " AND NOT EXISTS (SELECT 1 FROM ipgeolocation_lookups ig WHERE ig.ip = p.host AND ig.checked_at > ?" + security +
-		" AND ((ig.estimated_type <> '' AND ig.estimated_type <> " + alias + ".estimated_type) OR (ig.country <> '' AND ig.country <> " + alias + ".country)))", []any{now.Add(-time.Duration(cfg.CacheHours) * time.Hour)}
+		" AND ((ig.estimated_type <> '' AND ig.estimated_type <> " + alias + ".estimated_type) OR (ig.country <> '' AND ig.country <> " + alias + ".country)" +
+		" OR (ig.city <> '' AND ig.city <> " + alias + ".city) OR (ig.region <> '' AND ig.region <> " + alias + ".region) OR (ig.isp <> '' AND ig.isp <> " + alias + ".isp)))", []any{now.Add(-time.Duration(cfg.CacheHours) * time.Hour)}
 }

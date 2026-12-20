@@ -1,12 +1,14 @@
 package evidence
 
 import (
+	"encoding/json"
 	"fmt"
-	"gorm.io/gorm"
 	"math"
 	"strings"
 
 	"maglane/internal/domain"
+
+	"gorm.io/gorm"
 )
 
 var (
@@ -23,15 +25,16 @@ const (
 	UptimeFilterMax = "max"
 )
 
-func CountAliveProxiesForProtocol(tx *gorm.DB, workspaceID uint, protocolID int, labels []string, uptimeFilterType string, uptimePercentage *float64) (int, error) {
+func CountAliveProxiesForProtocol(tx *gorm.DB, rotator *domain.RotatingProxy) (int, error) {
 	var count int64
-	err := BuildAliveProxyQuery(tx, workspaceID, protocolID, labels, uptimeFilterType, uptimePercentage).
+	err := BuildAliveProxyQuery(tx, rotator).
 		Select("COUNT(DISTINCT proxies.id)").Scan(&count).Error
 	return int(count), err
 }
 
-func BuildAliveProxyQuery(tx *gorm.DB, workspaceID uint, protocolID int, labels []string, uptimeFilterType string, uptimePercentage *float64) *gorm.DB {
-	filterLabels := SanitizeRotatorReputationLabels(labels)
+func BuildAliveProxyQuery(tx *gorm.DB, rotator *domain.RotatingProxy) *gorm.DB {
+	workspaceID, protocolID := rotator.WorkspaceID, rotator.ProtocolID
+	filterLabels := SanitizeRotatorReputationLabels(rotator.ReputationLabels)
 
 	// Scope latest evidence to this workspace before joining shared ownership.
 	// Joining the global current-evidence view expands every route's other owners.
@@ -47,19 +50,23 @@ func BuildAliveProxyQuery(tx *gorm.DB, workspaceID uint, protocolID int, labels 
 			pls.config_key = COALESCE(cp.config_key,
 				CASE pls.protocol_id WHEN 1 THEN checker_workspace.checker_http_key WHEN 2 THEN checker_workspace.checker_https_key WHEN 3 THEN checker_workspace.checker_socks4_key WHEN 4 THEN checker_workspace.checker_socks5_key ELSE '' END)))`)
 
-	query = applyReputationFilter(query, filterLabels)
-	query = applyUptimeFilter(query, tx, protocolID, uptimeFilterType, uptimePercentage)
-	return query
+	query = applyReputationFilter(query, filterLabels, rotator.Filters.MinReputationScore)
+	query = applyRotatorFilters(query, rotator.Filters)
+	return applyUptimeFilter(query, tx, protocolID, rotator.UptimeFilterType, rotator.UptimePercentage)
 }
 
-func applyReputationFilter(query *gorm.DB, labels []string) *gorm.DB {
-	if !shouldApplyReputationFilter(labels) {
+func applyReputationFilter(query *gorm.DB, labels []string, minimum *int) *gorm.DB {
+	if !shouldApplyReputationFilter(labels) && minimum == nil {
 		return query
 	}
-
-	return query.
-		Joins("JOIN proxy_reputations pr ON pr.proxy_id = proxies.id AND pr.kind = ?", domain.ProxyReputationKindOverall).
-		Where("pr.label IN ?", labels)
+	query = query.Joins("JOIN proxy_reputations pr ON pr.proxy_id = proxies.id AND pr.kind = ?", domain.ProxyReputationKindOverall)
+	if shouldApplyReputationFilter(labels) {
+		query = query.Where("pr.label IN ?", labels)
+	}
+	if minimum != nil {
+		query = query.Where("pr.score >= ?", *minimum)
+	}
+	return query
 }
 
 func applyUptimeFilter(query *gorm.DB, tx *gorm.DB, protocolID int, uptimeFilterType string, uptimePercentage *float64) *gorm.DB {
@@ -141,17 +148,13 @@ func NormalizeRotatorUptimeFilter(rawType string, rawPercentage *float64) (strin
 	return filterType, new(math.Round(value*10) / 10)
 }
 
-func BuildAliveProxyCacheKey(protocolID int, labels []string, uptimeFilterType string, uptimePercentage *float64) string {
-	labelKey := "*"
-	if len(labels) > 0 {
-		labelKey = strings.Join(labels, ",")
+func BuildAliveProxyCacheKey(rotator *domain.RotatingProxy) string {
+	labels := SanitizeRotatorReputationLabels(rotator.ReputationLabels)
+	uptimeType, uptimeValue := NormalizeRotatorUptimeFilter(rotator.UptimeFilterType, rotator.UptimePercentage)
+	// Only strings, integers, booleans and a validated finite percentage.
+	key, err := json.Marshal([]any{rotator.WorkspaceID, rotator.ProtocolID, labels, uptimeType, uptimeValue, rotator.Filters})
+	if err != nil {
+		return fmt.Sprintf("rotator:%d", rotator.ID)
 	}
-
-	uptimeType, uptimeValue := NormalizeRotatorUptimeFilter(uptimeFilterType, uptimePercentage)
-	uptimeKey := "*"
-	if uptimeType != "" && uptimeValue != nil {
-		uptimeKey = fmt.Sprintf("%s:%0.1f", uptimeType, *uptimeValue)
-	}
-
-	return fmt.Sprintf("%d:%s:%s", protocolID, labelKey, uptimeKey)
+	return string(key)
 }

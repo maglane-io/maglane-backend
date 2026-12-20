@@ -4,6 +4,7 @@ import "time"
 
 // One cache entry per canonical literal IP, shared by all route ports.
 type IPGeolocationLookup struct {
+	ProxyGeo         `gorm:"embedded" json:"-"`
 	IP               string     `gorm:"primaryKey;size:45;index:idx_ipgeolocation_due,priority:2" json:"ip"`
 	Country          string     `gorm:"size:128;not null;default:''" json:"country"`
 	EstimatedType    string     `gorm:"size:20;not null;default:''" json:"estimated_type"`
@@ -34,3 +35,23 @@ type IPGeolocationState struct {
 }
 
 func (IPGeolocationState) TableName() string { return "ipgeolocation_states" }
+
+// ApplyTo preserves local values when the provider lacks a field. Never
+// associate a local city with a different provider country.
+func (row IPGeolocationLookup) ApplyTo(p *Proxy) {
+	if row.Country != "" {
+		if row.Country != p.Country {
+			p.City, p.Region = "", ""
+		}
+		p.Country = row.Country
+	}
+	if row.EstimatedType != "" {
+		p.EstimatedType = row.EstimatedType
+	}
+	if row.City != "" || row.Region != "" {
+		p.City, p.Region = row.City, row.Region
+	}
+	if row.ISP != "" {
+		p.ISP = row.ISP
+	}
+}
