@@ -82,7 +82,7 @@ OR port<>3128 OR hash<>decode(md5(id::text),'hex')`).Scan(&unexpected).Error; er
 	if err := db.Exec("DROP TRIGGER observe_metadata_update ON proxies").Error; err != nil {
 		t.Fatal(err)
 	}
-	guard := "\n  AND (p.country, p.estimated_type) IS DISTINCT FROM (tmp.country, tmp.estimated_type)"
+	guard := "\n  AND (p.country, p.estimated_type, p.city, p.region, p.isp) IS DISTINCT FROM (tmp.country, tmp.estimated_type, tmp.city, tmp.region, tmp.isp)"
 	legacySQL := strings.TrimSuffix(guardedSQL, guard)
 	if legacySQL == guardedSQL {
 		t.Fatal("metadata guard was not captured", guardedSQL)

@@ -1,37 +1,41 @@
 package domain
 
 import (
-	"maglane/internal/instanceid"
 	"strings"
 	"time"
 
+	"maglane/internal/api/dto"
+	"maglane/internal/instanceid"
 	"maglane/internal/security"
 
 	"gorm.io/gorm"
 )
 
+type RotatorFilters = dto.RotatorFilters
+
 type RotatingProxy struct {
-	ID                      uint64     `gorm:"primaryKey;autoIncrement"`
-	WorkspaceID             uint       `gorm:"column:workspace_id;not null;index:idx_rotating_workspace_name,priority:1"`
-	Name                    string     `gorm:"not null;size:120;index:idx_rotating_workspace_name,priority:2"`
-	InstanceID              string     `gorm:"size:191;index:idx_rotating_instance_port,priority:1"`
-	InstanceName            string     `gorm:"size:120;default:''"`
-	InstanceRegion          string     `gorm:"size:120;default:''"`
-	ProtocolID              int        `gorm:"not null;index"`
-	Protocol                Protocol   `gorm:"foreignKey:ProtocolID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT;"`
-	ListenProtocolID        int        `gorm:"index"`
-	ListenProtocol          Protocol   `gorm:"foreignKey:ListenProtocolID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT;"`
-	TransportProtocol       string     `gorm:"not null;default:'tcp'"`
-	ListenTransportProtocol string     `gorm:"not null;default:'tcp'"`
-	UptimeFilterType        string     `gorm:"size:8;default:''"`
-	UptimePercentage        *float64   `gorm:"type:numeric(5,2)"`
-	ListenPort              uint16     `gorm:"uniqueIndex:idx_rotating_instance_port,priority:2"`
-	AuthRequired            bool       `gorm:"not null;default:false"`
-	AuthUsername            string     `gorm:"size:120;default:''"`
-	AuthPassword            string     `gorm:"-" json:"-"`
-	AuthPasswordEncrypted   string     `gorm:"column:auth_password;default:''"`
-	ReputationLabels        StringList `gorm:"type:jsonb;default:'[]'"`
-	LastProxyID             *uint64    `gorm:"column:last_proxy_id"`
+	ID                      uint64         `gorm:"primaryKey;autoIncrement"`
+	WorkspaceID             uint           `gorm:"column:workspace_id;not null;index:idx_rotating_workspace_name,priority:1"`
+	Name                    string         `gorm:"not null;size:120;index:idx_rotating_workspace_name,priority:2"`
+	InstanceID              string         `gorm:"size:191;index:idx_rotating_instance_port,priority:1"`
+	InstanceName            string         `gorm:"size:120;default:''"`
+	InstanceRegion          string         `gorm:"size:120;default:''"`
+	ProtocolID              int            `gorm:"not null;index"`
+	Protocol                Protocol       `gorm:"foreignKey:ProtocolID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT;"`
+	ListenProtocolID        int            `gorm:"index"`
+	ListenProtocol          Protocol       `gorm:"foreignKey:ListenProtocolID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT;"`
+	TransportProtocol       string         `gorm:"not null;default:'tcp'"`
+	ListenTransportProtocol string         `gorm:"not null;default:'tcp'"`
+	UptimeFilterType        string         `gorm:"size:8;default:''"`
+	UptimePercentage        *float64       `gorm:"type:numeric(5,2)"`
+	ListenPort              uint16         `gorm:"uniqueIndex:idx_rotating_instance_port,priority:2"`
+	AuthRequired            bool           `gorm:"not null;default:false"`
+	AuthUsername            string         `gorm:"size:120;default:''"`
+	AuthPassword            string         `gorm:"-" json:"-"`
+	AuthPasswordEncrypted   string         `gorm:"column:auth_password;default:''"`
+	Filters                 RotatorFilters `gorm:"type:jsonb;serializer:json;not null;default:'{}'"`
+	ReputationLabels        StringList     `gorm:"type:jsonb;default:'[]'"`
+	LastProxyID             *uint64        `gorm:"column:last_proxy_id"`
 	LastRotationAt          *time.Time
 	CreatedAt               time.Time `gorm:"autoCreateTime"`
 	UpdatedAt               time.Time `gorm:"autoUpdateTime"`

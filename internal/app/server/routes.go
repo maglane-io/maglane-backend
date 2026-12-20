@@ -145,6 +145,7 @@ func OpenRoutes(ctx context.Context, port int, pace *checkpace.Pacer, views *das
 	apiMux.Handle("GET /rotatingProxies", auth.RequireAuth(withWorkspaceViewer(http.HandlerFunc(listRotatingProxies))))
 	apiMux.Handle("GET /rotatingProxies/instances", auth.RequireAuth(withWorkspaceViewer(http.HandlerFunc(listRotatingProxyInstances))))
 	apiMux.Handle("POST /rotatingProxies", auth.RequireAuth(withWorkspaceOperator(http.HandlerFunc(createRotatingProxy))))
+	apiMux.Handle("PUT /rotatingProxies/{id}/filters", auth.RequireAuth(withWorkspaceOperator(http.HandlerFunc(replaceRotatorFilters))))
 	apiMux.Handle("DELETE /rotatingProxies/{id}", auth.RequireAuth(withWorkspaceOperator(http.HandlerFunc(deleteRotatingProxy))))
 	apiMux.Handle("POST /rotatingProxies/{id}/next", auth.RequireAuth(withWorkspaceViewer(http.HandlerFunc(getNextRotatingProxy))))
 

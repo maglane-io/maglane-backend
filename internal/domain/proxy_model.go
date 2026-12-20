@@ -15,7 +15,15 @@ import (
 	"gorm.io/gorm"
 )
 
+// ProxyGeo is enriched off the checker path and is not part of route identity.
+type ProxyGeo struct {
+	City   string `gorm:"not null;default:''"`
+	Region string `gorm:"not null;default:''"`
+	ISP    string `gorm:"not null;default:''"`
+}
+
 type Proxy struct {
+	ProxyGeo  `gorm:"embedded" json:"-"`
 	ID        uint64  `gorm:"primaryKey;autoIncrement;index:idx_proxy_ip_id,priority:2"`
 	IP        string  `gorm:"column:host;type:varchar(253);index:idx_proxy_addr,priority:1" json:"ip"`
 	IPAddress *string `gorm:"column:ip_address;type:inet;index;index:idx_proxy_ip_id,priority:1" json:"-"`

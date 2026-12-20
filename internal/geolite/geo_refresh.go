@@ -62,7 +62,7 @@ func refreshProxyGeoData(ctx context.Context, batchSize int) (int64, int64, erro
 
 	result := pg.DB.WithContext(ctx).
 		Model(&domain.Proxy{}).
-		Select("id", "host", "ip_address", "country", "estimated_type").
+		Select("id", "host", "ip_address", "country", "estimated_type", "city", "region", "isp").
 		Where("ip_address IS NOT NULL").
 		FindInBatches(&proxies, batchSize, func(tx *gorm.DB, batch int) error {
 			if len(proxies) == 0 {
@@ -103,6 +103,7 @@ func buildProxyGeoUpdates(ctx context.Context, proxies []domain.Proxy) ([]databa
 		return nil, err
 	}
 
+	local := GeoLiteAvailable()
 	updates := make([]database.ProxyMetadataUpdate, 0, len(proxies))
 	var mu sync.Mutex
 
@@ -120,35 +121,16 @@ func buildProxyGeoUpdates(ctx context.Context, proxies []domain.Proxy) ([]databa
 			if ip == "" {
 				return nil
 			}
-			country := GetCountryCode(ip)
-			if country == "" {
-				country = "N/A"
+			before := database.MetadataFor(proxy)
+			if enrichRoute(&proxy, ip, local, cached[ip]) {
+				proxy.EstimatedType = refineProxyTypeWithDNS(proxy.EstimatedType, getCachedDNS(ip))
 			}
-
-			var proxyType string
-			if row, ok := cached[ip]; ok {
-				if row.Country != "" {
-					country = row.Country
-				}
-				proxyType = row.EstimatedType
-			}
-			if proxyType == "" {
-				proxyType = DetermineProxyType(ip)
-			}
-			if proxyType == "" {
-				proxyType = "N/A"
-			}
-
-			if country == proxy.Country && proxyType == proxy.EstimatedType {
+			update := database.MetadataFor(proxy)
+			if before == update {
 				return nil
 			}
-
 			mu.Lock()
-			updates = append(updates, database.ProxyMetadataUpdate{
-				ID:            proxy.ID,
-				Country:       country,
-				EstimatedType: proxyType,
-			})
+			updates = append(updates, update)
 			mu.Unlock()
 			return nil
 		})

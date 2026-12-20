@@ -140,7 +140,7 @@ func TestRotatorUptimeScopesHistoryPostgres(t *testing.T) {
 	threshold := float64(80)
 	var selected domain.Proxy
 	sql := db.ToSQL(func(tx *gorm.DB) *gorm.DB {
-		return evidence.BuildAliveProxyQuery(tx, a.ID, 1, nil, evidence.UptimeFilterMin, &threshold).Order("proxies.id").Limit(1).Find(&selected)
+		return evidence.BuildAliveProxyQuery(tx, &domain.RotatingProxy{WorkspaceID: a.ID, ProtocolID: 1, UptimeFilterType: evidence.UptimeFilterMin, UptimePercentage: &threshold}).Order("proxies.id").Limit(1).Find(&selected)
 	})
 	var encoded string
 	if err := db.Raw("EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) " + sql).Row().Scan(&encoded); err != nil {
@@ -172,7 +172,7 @@ func TestRotatorUptimeScopesHistoryPostgres(t *testing.T) {
 	if scanned > 1 {
 		t.Fatal("uptime read unrelated route history", scanned)
 	}
-	candidate, err := nextAliveProxyForProtocol(db, a.ID, 1, nil, evidence.UptimeFilterMin, &threshold, nil)
+	candidate, err := nextAliveProxyForProtocol(db, &domain.RotatingProxy{WorkspaceID: a.ID, ProtocolID: 1, UptimeFilterType: evidence.UptimeFilterMin, UptimePercentage: &threshold})
 	if err != nil || candidate.ID != p.ID {
 		t.Fatalf("candidate=%+v error=%v", candidate, err)
 	}

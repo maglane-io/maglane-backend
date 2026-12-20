@@ -1,6 +1,7 @@
 package geolite
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"errors"
@@ -77,7 +78,10 @@ func loadGeoLiteDatabases(startup bool) error {
 		asnReader     *geoip2.Reader
 	)
 
-	if reader, err := readerFromDisk(geoLiteCountryFilename); err == nil {
+	// An operator-supplied City edition also provides country data.
+	if reader, err := readerFromDisk("GeoLite2-City.mmdb"); err == nil {
+		countryReader = reader
+	} else if reader, err := readerFromDisk(geoLiteCountryFilename); err == nil {
 		countryReader = reader
 	} else {
 		errorList = append(errorList, fmt.Errorf("country: %w", err))
@@ -248,24 +252,7 @@ func EnrichProxiesWithCountryAndType(proxies *[]domain.Proxy) []residentialOverr
 					proxy.EstimatedType = "N/A"
 					continue
 				}
-				if localAvailable {
-					proxy.Country = GetCountryCode(ip)
-				}
-				if row, ok := cached[ip]; ok {
-					if row.Country != "" {
-						proxy.Country = row.Country
-					}
-					if row.EstimatedType != "" {
-						proxy.EstimatedType = row.EstimatedType
-						continue
-					}
-				}
-				if !localAvailable {
-					continue
-				}
-				typeValue, needsDNS := determineProxyTypeByASN(ip)
-				proxy.EstimatedType = typeValue
-				if needsDNS {
+				if enrichRoute(proxy, ip, localAvailable, cached[ip]) {
 					candidateCh <- residentialOverrideCandidate{index: idx, ip: ip}
 				}
 			}
@@ -287,28 +274,39 @@ func EnrichProxiesWithCountryAndType(proxies *[]domain.Proxy) []residentialOverr
 	return candidates
 }
 
-func determineProxyTypeByASN(ipAddress string) (string, bool) {
+// Return whether local type estimation still needs a DNS lookup.
+func enrichRoute(proxy *domain.Proxy, ip string, local bool, override domain.IPGeolocationLookup) bool {
+	var needsDNS bool
+	if local {
+		proxy.Country, proxy.City, proxy.Region = localLocation(ip)
+		proxy.EstimatedType, proxy.ISP, needsDNS = determineProxyTypeByASN(ip)
+	}
+	override.ApplyTo(proxy)
+	return needsDNS && override.EstimatedType == ""
+}
+
+func determineProxyTypeByASN(ipAddress string) (string, string, bool) {
 	ip := net.ParseIP(ipAddress)
 	if ip == nil {
-		return "unknown", false
+		return "unknown", "", false
 	}
 	if !config.GetConfig().Plugins.GeoLite.Enabled {
-		return "unknown", false
+		return "unknown", "", false
 	}
 
 	geoLiteMu.RLock()
 	defer geoLiteMu.RUnlock()
 	if asnDB == nil {
-		return "unknown", false
+		return "unknown", "", false
 	}
 
 	asnRecord, err := asnDB.ASN(ip)
 	if err != nil {
-		return "unknown", true
+		return "unknown", "", true
 	}
 
 	proxyType := proxyTypeFromASN(asnRecord.AutonomousSystemNumber, asnRecord.AutonomousSystemOrganization)
-	return proxyType, canRefineProxyTypeWithDNS(proxyType)
+	return proxyType, asnRecord.AutonomousSystemOrganization, canRefineProxyTypeWithDNS(proxyType)
 }
 
 func applyResidentialOverrides(proxies *[]domain.Proxy, candidates []residentialOverrideCandidate) error {
@@ -415,7 +413,7 @@ func persistProxyMetadata(proxies []domain.Proxy) error {
 		}
 		batch := make([]database.ProxyMetadataUpdate, 0, end-i)
 		for _, proxy := range proxies[i:end] {
-			batch = append(batch, database.ProxyMetadataUpdate{ID: proxy.ID, Country: proxy.Country, EstimatedType: proxy.EstimatedType})
+			batch = append(batch, database.MetadataFor(proxy))
 		}
 		if err := database.UpdateProxyMetadataBatch(pg.DB, batch, database.LocalProxyMetadata); err != nil {
 			return err
@@ -425,38 +423,42 @@ func persistProxyMetadata(proxies []domain.Proxy) error {
 }
 
 func GetCountryCode(ipAddress string) string {
-	ip := net.ParseIP(ipAddress)
-	if ip == nil {
-		return "N/A"
-	}
-	if !config.GetConfig().Plugins.GeoLite.Enabled {
-		return "N/A"
-	}
+	country, _, _ := localLocation(ipAddress)
+	return country
+}
 
+func localLocation(ipAddress string) (string, string, string) {
+	ip := net.ParseIP(ipAddress)
+	if ip == nil || !config.GetConfig().Plugins.GeoLite.Enabled {
+		return "N/A", "", ""
+	}
 	geoLiteMu.RLock()
 	defer geoLiteMu.RUnlock()
 	if countryDB == nil {
-		return "N/A"
+		return "N/A", "", ""
 	}
-
-	record, err := countryDB.Country(ip)
-	if err != nil {
-		return "N/A"
+	var name, code, city, region string
+	if strings.HasSuffix(countryDB.Metadata().DatabaseType, "-City") {
+		record, err := countryDB.City(ip)
+		if err != nil {
+			return "N/A", "", ""
+		}
+		name, code, city = record.Country.Names["en"], record.Country.IsoCode, record.City.Names["en"]
+		if len(record.Subdivisions) > 0 {
+			region = record.Subdivisions[0].Names["en"]
+		}
+	} else {
+		record, err := countryDB.Country(ip)
+		if err != nil {
+			return "N/A", "", ""
+		}
+		name, code = record.Country.Names["en"], record.Country.IsoCode
 	}
-
-	if name := record.Country.Names["en"]; name != "" {
-		return name
-	}
-
-	if record.Country.IsoCode != "" {
-		return strings.ToUpper(record.Country.IsoCode)
-	}
-
-	return "N/A"
+	return cmp.Or(name, strings.ToUpper(code), "N/A"), city, region
 }
 
 func DetermineProxyType(ipAddress string) string {
-	proxyType, needsDNS := determineProxyTypeByASN(ipAddress)
+	proxyType, _, needsDNS := determineProxyTypeByASN(ipAddress)
 	if !needsDNS {
 		return proxyType
 	}

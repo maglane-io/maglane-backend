@@ -93,7 +93,7 @@ func TestIPGeolocationProjectionIsBoundedAndAuthoritativePostgres(t *testing.T) 
 		t.Fatal(reserved, err)
 	}
 	var result ipgeolocation.Result
-	if err := json.Unmarshal([]byte(`{"ip":"8.8.8.8","location":{"country_code2":"US","country_name":"United States"},"company":{"type":"HOSTING"}}`), &result); err != nil {
+	if err := json.Unmarshal([]byte(`{"ip":"8.8.8.8","location":{"country_code2":"US","country_name":"United States","city":"Denver","state_prov":"Colorado"},"company":{"type":"HOSTING","name":"Example ISP"}}`), &result); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.CompleteIPGeolocationLookup(ctx, "8.8.8.8", cfg, ipgeolocation.Response{Result: result, Status: 200, Credits: 1}, nil, now); err != nil {
@@ -104,7 +104,7 @@ func TestIPGeolocationProjectionIsBoundedAndAuthoritativePostgres(t *testing.T) 
 		if err != nil || !worked {
 			t.Fatal(worked, err)
 		}
-		db.Model(&domain.Proxy{}).Where("estimated_type = ?", "Datacenter").Count(&count)
+		db.Model(&domain.Proxy{}).Where("estimated_type = ? AND city = ? AND region = ? AND isp = ?", "Datacenter", "Denver", "Colorado", "Example ISP").Count(&count)
 		if count != want {
 			t.Fatalf("batch %d updated %d routes, want %d", i, count, want)
 		}
