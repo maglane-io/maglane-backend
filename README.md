@@ -10,7 +10,7 @@ repository, [maglane-io/maglane](https://github.com/maglane-io/maglane).
 
 ## Requirements
 
-- Go `1.27.4` or newer
+- Go `1.27.5` or newer
 - PostgreSQL `17`
 - Redis `7`
 
@@ -124,6 +124,8 @@ The [Go 1.27.3 security update](docs/performance/go-1.27.3.md) covers the
 subsequent certificate-validation advisory and toolchain checks.
 Go 1.27.4 fixes [GO-2026-6859](https://pkg.go.dev/vuln/GO-2026-6859),
 an HTTP/1 server header race reported by the CI vulnerability scan.
+Go 1.27.5 and `golang.org/x/net` 0.65.0 fix six more reachable advisories in
+`net/http`, `mime/multipart`, `encoding/json` and IDNA processing.
 
 ## Container image
 
