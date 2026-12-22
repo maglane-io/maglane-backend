@@ -1,6 +1,7 @@
 package graphql
 
 import (
+	"fmt"
 	"time"
 
 	"maglane/internal/api/dto"
@@ -19,6 +20,7 @@ const (
 	maxRecentProxyChecksLimit      = 50
 	defaultFastestAliveProxyLimit  = 100
 	maxFastestAliveProxyLimit      = 100
+	defaultAliveHistoryDays        = 1
 )
 
 func buildProxyHistory(workspaceID uint, limit int) []map[string]interface{} {
@@ -107,6 +109,16 @@ func ensureLatestAliveSnapshot(entries []dto.ProxySnapshotEntry, currentCount in
 	return append(entries, dto.ProxySnapshotEntry{Count: currentCount, RecordedAt: recordedAt})
 }
 
+// withLatestAliveCount ends the series with the view's own alive count. A view
+// without health adds no point rather than a zero.
+func withLatestAliveCount(entries []dto.ProxySnapshotEntry, view dashboard.View) []dto.ProxySnapshotEntry {
+	count := view.AliveCount()
+	if count == nil || view.HealthCollectedAt == nil {
+		return entries
+	}
+	return ensureLatestAliveSnapshot(entries, *count, *view.HealthCollectedAt)
+}
+
 func clampPositiveLimit(limit, max int) int {
 	if limit <= 0 {
 		return 0
@@ -123,6 +135,7 @@ type dashboardTypes struct {
 	fastestAliveProxyType       *gql.Object
 	proxyHistoryType            *gql.Object
 	proxySnapshotCollectionType *gql.Object
+	proxySnapshotType           *gql.Object
 	recentProxyCheckType        *gql.Object
 }
 
@@ -211,7 +224,7 @@ func newDashboardTypes() dashboardTypes {
 	})
 
 	dashboardViewType := newDashboardViewType(dashboardReputationBreakdownType, countryBreakdownType, judgeValidProxyType, recentProxyCheckType, fastestAliveProxyType)
-	return dashboardTypes{dashboardViewType: dashboardViewType, fastestAliveProxyType: fastestAliveProxyType, proxyHistoryType: proxyHistoryType, proxySnapshotCollectionType: proxySnapshotCollectionType, recentProxyCheckType: recentProxyCheckType}
+	return dashboardTypes{dashboardViewType: dashboardViewType, fastestAliveProxyType: fastestAliveProxyType, proxyHistoryType: proxyHistoryType, proxySnapshotCollectionType: proxySnapshotCollectionType, proxySnapshotType: proxySnapshotType, recentProxyCheckType: recentProxyCheckType}
 }
 
 // dashboardViewerFields are the fields this feature adds to the Viewer type.
@@ -227,6 +240,30 @@ func dashboardViewerFields(types dashboardTypes, views *dashboard.Service) gql.F
 					return nil, nil
 				}
 				return resolveDashboardView(p.Context, views, data.workspace.ID)
+			},
+		},
+		"aliveHistory": &gql.Field{
+			Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(types.proxySnapshotType))),
+			Description: fmt.Sprintf("Recorded alive counts of the last days (1 to %d), oldest first, ending with dashboardView's aliveCount. "+
+				"Counts are recorded every ten minutes; longer histories are thinned to at most a few hundred of them.", dashboard.MaxAliveHistoryDays),
+			Args: gql.FieldConfigArgument{
+				"days": &gql.ArgumentConfig{Type: gql.Int, DefaultValue: defaultAliveHistoryDays},
+			},
+			Resolve: func(p gql.ResolveParams) (interface{}, error) {
+				data, ok := p.Source.(*viewerData)
+				if !ok {
+					return []map[string]interface{}{}, nil
+				}
+				view, err := resolveDashboardView(p.Context, views, data.workspace.ID)
+				if err != nil {
+					return nil, err
+				}
+				days, _ := p.Args["days"].(int)
+				entries, err := views.AliveHistory(p.Context, data.workspace.ID, days)
+				if err != nil {
+					return nil, err
+				}
+				return buildProxySnapshots(withLatestAliveCount(entries, view)), nil
 			},
 		},
 		"proxyHistory": &gql.Field{
@@ -267,10 +304,7 @@ func dashboardViewerFields(types dashboardTypes, views *dashboard.Service) gql.F
 						return nil, err
 					}
 					alive := database.GetProxySnapshotEntries(data.workspace.ID, domain.ProxySnapshotMetricAlive, limit)
-					if count := view.AliveCount(); count != nil && view.HealthCollectedAt != nil {
-						alive = ensureLatestAliveSnapshot(alive, *count, *view.HealthCollectedAt)
-					}
-
+					alive = withLatestAliveCount(alive, view)
 					scraped := database.GetProxySnapshotEntries(data.workspace.ID, domain.ProxySnapshotMetricScraped, limit)
 					return map[string]interface{}{
 						"alive":   buildProxySnapshots(alive),

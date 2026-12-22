@@ -33,6 +33,9 @@ func TestDashboardInventorySummarySemantics(t *testing.T) {
 				if err := db.Exec(`CREATE TABLE user_proxy_filter_indexes (
 					workspace_id bigint, proxy_id bigint, state text, country text, country_key text,
 					reputation_label text, reputation_score real, host text, port integer,
+					alive boolean NOT NULL DEFAULT FALSE, health_overall real,
+					alive_http boolean NOT NULL DEFAULT FALSE, alive_https boolean NOT NULL DEFAULT FALSE,
+					alive_socks4 boolean NOT NULL DEFAULT FALSE, alive_socks5 boolean NOT NULL DEFAULT FALSE,
 					PRIMARY KEY (workspace_id,proxy_id))`).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -52,6 +55,19 @@ func TestDashboardInventorySummarySemantics(t *testing.T) {
 				(3,3,'active','JP','jp','good',999,'unrelated.example',4)`).Error; err != nil {
 				t.Fatal(err)
 			}
+			// Route 10 is alive on two protocols and 11 only on one the summary
+			// does not split out; 12 is dead, the rest unchecked. Alive routes
+			// that are paused or of another owner count nowhere.
+			for _, update := range []string{
+				`UPDATE user_proxy_filter_indexes SET alive=TRUE,health_overall=66.7,alive_http=TRUE,alive_socks5=TRUE WHERE proxy_id=10`,
+				`UPDATE user_proxy_filter_indexes SET alive=TRUE,health_overall=100 WHERE proxy_id=11`,
+				`UPDATE user_proxy_filter_indexes SET health_overall=0 WHERE proxy_id=12`,
+				`UPDATE user_proxy_filter_indexes SET alive=TRUE,health_overall=100,alive_http=TRUE,alive_https=TRUE WHERE proxy_id IN (1,2,3)`,
+			} {
+				if err := db.Exec(update).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
 			queries := &dashboardStartupQueryLog{Interface: logger.Default.LogMode(logger.Silent)}
 			got, err := loadDashboardInventorySummary(db.Session(&gorm.Session{Logger: queries}), 2)
 			if err != nil {
@@ -70,6 +86,12 @@ func TestDashboardInventorySummarySemantics(t *testing.T) {
 			}
 			if !got.TopProxyFound || got.TopProxy != (dashboardTopReputationProxy{ProxyID: 10, IP: "winner.example", Port: 8080, Score: 90, Label: "good"}) {
 				t.Fatal("top score, metadata, tie order or tenant/lifecycle scope changed", got.TopProxy)
+			}
+			if got.Status != (statusBreakdown{Alive: 2, Dead: 1, Unchecked: 4}) {
+				t.Fatal("status counts", got.Status)
+			}
+			if got.AliveByProtocol != (protocolBreakdown{HTTP: 1, SOCKS5: 1}) {
+				t.Fatal("alive counts per protocol", got.AliveByProtocol)
 			}
 			if len(queries.queries) != 1 {
 				t.Fatal("inventory summaries require one round trip", len(queries.queries))
