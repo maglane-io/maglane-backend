@@ -74,17 +74,19 @@ func TestDashboardViewResolvesOncePerRequestPostgres(t *testing.T) {
 		}
 		return result
 	}
-	// Publish a fresh snapshot, then read it through four aliases.
+	// Publish a fresh snapshot, then read it through five aliases.
 	run(`{ viewer { dashboardView { status } } }`)
 	reads.take()
 	result := run(`{ viewer {
 		a: dashboardView { status info { totalChecks checksThisMonth totalScraped } }
 		b: dashboardView { status proxyCount }
 		c: dashboardView { recentProxyChecks(limit: 3) { id } fastestAliveProxies(limit: 3) { id } }
+		month: aliveHistory(days: 30) { count recordedAt }
+		b2: dashboardView { statusBreakdown { alive dead unchecked } aliveByProtocol { http https socks4 socks5 } }
 		d: dashboardView { checkerSettingsPending healthOutdated healthCollectedAt collectedAt }
 	} }`)
 	if got := reads.take(); got != 1 {
-		t.Fatalf("four aliases ran %d snapshot reads, want 1", got)
+		t.Fatalf("five aliases ran %d snapshot reads, want 1", got)
 	}
 	viewer := result.Data.(map[string]interface{})["viewer"].(map[string]interface{})
 	a := viewer["a"].(map[string]interface{})
@@ -97,7 +99,18 @@ func TestDashboardViewResolvesOncePerRequestPostgres(t *testing.T) {
 	if d["checkerSettingsPending"] != false || d["healthOutdated"] != false || d["healthCollectedAt"] == nil || d["healthCollectedAt"] != d["collectedAt"] {
 		t.Fatalf("health flags: %+v", d)
 	}
+	// The history ends with the view's own alive count and shares its read.
+	if month, ok := viewer["month"].([]interface{}); !ok || len(month) != 1 || month[0].(map[string]interface{})["recordedAt"] != d["healthCollectedAt"] {
+		t.Fatalf("alive history: %+v", viewer["month"])
+	}
 	// A workspace without routes has an empty, valid health part.
+	b2 := viewer["b2"].(map[string]interface{})
+	if status, ok := b2["statusBreakdown"].(map[string]interface{}); !ok || status["unchecked"] != float64(0) {
+		t.Fatalf("status counts of an empty workspace: %+v", b2)
+	}
+	if protocols, ok := b2["aliveByProtocol"].(map[string]interface{}); !ok || protocols["http"] != float64(0) {
+		t.Fatalf("protocol counts of an empty workspace: %+v", b2)
+	}
 	for _, list := range []string{"recentProxyChecks", "fastestAliveProxies"} {
 		if entries, ok := viewer["c"].(map[string]interface{})[list].([]interface{}); !ok || len(entries) != 0 {
 			t.Fatalf("%s of an empty workspace is not an empty list: %#v", list, viewer["c"])

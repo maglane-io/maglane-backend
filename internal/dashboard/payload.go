@@ -13,8 +13,9 @@ import (
 // reader asks only for rows of its own version, so instances of adjacent
 // releases with different formats build separate rows instead of misreading
 // each other's. Version 2 moved the health parts out of the payload into
-// their own column, which outlives builds that cannot compute them.
-const payloadVersion int16 = 2
+// their own column, which outlives builds that cannot compute them. Version 3
+// added the status and protocol counts to the health parts.
+const payloadVersion int16 = 3
 
 const (
 	// recentCandidateLimit is how many recent-check candidates a build keeps,
@@ -66,9 +67,29 @@ type topReputationProxy struct {
 // served as the previous result, marked outdated.
 type healthPart struct {
 	AliveCount        int64                   `json:"alive_count"`
+	Status            statusBreakdown         `json:"status"`
+	AliveByProtocol   protocolBreakdown       `json:"alive_by_protocol"`
 	JudgeValidProxies []judgeCount            `json:"judge_valid_proxies"`
 	RecentCandidates  []recentCandidate       `json:"recent_candidates"`
 	Fastest           []dto.ProxyFastestAlive `json:"fastest"`
+}
+
+// statusBreakdown counts every active route once, by its result under the
+// checker settings the health parts belong to. It uses the proxy list's
+// status filters, so each count is the total of the matching list.
+type statusBreakdown struct {
+	Alive     int64 `json:"alive"`
+	Dead      int64 `json:"dead"`
+	Unchecked int64 `json:"unchecked"`
+}
+
+// protocolBreakdown counts the active routes that are alive per protocol. A
+// route alive on several protocols is in each of their counts.
+type protocolBreakdown struct {
+	HTTP   int64 `json:"http"`
+	HTTPS  int64 `json:"https"`
+	SOCKS4 int64 `json:"socks4"`
+	SOCKS5 int64 `json:"socks5"`
 }
 
 type judgeCount struct {

@@ -47,6 +47,7 @@ func (st *Store) build(ctx context.Context, workspaceID uint, statementConcurren
 			mu.Lock()
 			defer mu.Unlock()
 			inventory.CountryBreakdown, inventory.ReputationBreakdown, inventory.TopReputationProxy = inventoryParts(summary)
+			health.Status, health.AliveByProtocol = summary.Status, summary.AliveByProtocol
 			return nil
 		},
 		func(tx *gorm.DB) error {

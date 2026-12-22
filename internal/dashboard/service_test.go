@@ -52,7 +52,7 @@ func TestStatusFollowsTheReadTable(t *testing.T) {
 func TestAssembleServesHealthThatIsNotCurrentAsOutdated(t *testing.T) {
 	encoded, encodedHealth, err := encodeSnapshot(
 		payload{Inventory: inventoryPart{TotalScraped: 7, ProxyCount: 9, CountryBreakdown: []countryCount{{Country: "DE", Count: 9}}}},
-		&healthPart{AliveCount: 4, JudgeValidProxies: []judgeCount{{JudgeURL: "j", EliteProxies: 1}}, Fastest: []dto.ProxyFastestAlive{{ID: 1}}},
+		&healthPart{AliveCount: 4, Status: statusBreakdown{Alive: 4, Dead: 3, Unchecked: 2}, AliveByProtocol: protocolBreakdown{HTTP: 4, SOCKS4: 1}, JudgeValidProxies: []judgeCount{{JudgeURL: "j", EliteProxies: 1}}, Fastest: []dto.ProxyFastestAlive{{ID: 1}}},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -73,6 +73,11 @@ func TestAssembleServesHealthThatIsNotCurrentAsOutdated(t *testing.T) {
 		t.Fatalf("current health flags: %+v", view)
 	}
 
+	if status, protocols := view.StatusBreakdown(), view.AliveByProtocol(); status == nil || *status != (dto.DashboardStatusBreakdown{Alive: 4, Dead: 3, Unchecked: 2}) ||
+		protocols == nil || *protocols != (dto.DashboardProtocolBreakdown{HTTP: 4, SOCKS4: 1}) {
+		t.Fatalf("status and protocol counts: %+v %+v", status, protocols)
+	}
+
 	// A newer generation keeps serving the previous health, marked outdated.
 	newer := base
 	newer.WorkspaceGeneration = 4
@@ -85,7 +90,7 @@ func TestAssembleServesHealthThatIsNotCurrentAsOutdated(t *testing.T) {
 	dirty := base
 	dirty.WorkspaceDirty = true
 	view, _ = assemble(dirty)
-	if !view.HealthOutdated || !view.CheckerSettingsPending || view.AliveCount() == nil || *view.AliveCount() != 4 || len(view.JudgeValidProxies()) != 1 {
+	if !view.HealthOutdated || !view.CheckerSettingsPending || view.AliveCount() == nil || *view.AliveCount() != 4 || len(view.JudgeValidProxies()) != 1 || view.StatusBreakdown() == nil || view.AliveByProtocol() == nil {
 		t.Fatalf("health while settings apply: %+v", view)
 	}
 
@@ -93,7 +98,7 @@ func TestAssembleServesHealthThatIsNotCurrentAsOutdated(t *testing.T) {
 	none := dirty
 	none.HasHealth, none.Health, none.HealthCollectedAt = false, nil, nil
 	view, _ = assemble(none)
-	if view.HealthOutdated || view.AliveCount() != nil || view.JudgeValidProxies() != nil || view.RecentProxyChecks(8) != nil || view.FastestAliveProxies(10) != nil || view.HealthCollectedAt != nil {
+	if view.HealthOutdated || view.AliveCount() != nil || view.StatusBreakdown() != nil || view.AliveByProtocol() != nil || view.JudgeValidProxies() != nil || view.RecentProxyChecks(8) != nil || view.FastestAliveProxies(10) != nil || view.HealthCollectedAt != nil {
 		t.Fatalf("view without health: %+v", view)
 	}
 
