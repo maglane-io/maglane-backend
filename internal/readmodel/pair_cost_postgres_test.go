@@ -108,7 +108,7 @@ SELECT ?,n,'192.0.2.1','192.0.2.1',3128,'active',FALSE,FALSE,'2026-09-01'::times
 			t.Fatal(err)
 		}
 	}
-	if err := db.Exec("ANALYZE").Error; err != nil {
+	if err := testdb.AnalyzeSchema(db); err != nil {
 		t.Fatal(err)
 	}
 	definitions := proxyFilterIndexDefinitions(t, db)
