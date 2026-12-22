@@ -15,6 +15,7 @@ import (
 	"maglane/internal/domain"
 	"maglane/internal/platform/schema"
 	"maglane/internal/readmodel"
+	testdb "maglane/internal/testkit/db"
 
 	"gorm.io/gorm"
 )
@@ -75,7 +76,7 @@ func TestReadModelComparisonPostgres(t *testing.T) {
 	if err := readmodel.RefreshReadModelIndexes(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec("ANALYZE").Error; err != nil {
+	if err := testdb.AnalyzeSchema(db); err != nil {
 		t.Fatal(err)
 	}
 	result := comparisonResult{
@@ -289,11 +290,13 @@ FROM generate_series(1,?::bigint) n`, []any{shape.Routes}},
 SELECT w.id,n,'active' FROM workspaces w CROSS JOIN generate_series(1,?::bigint) n WHERE w.checker_generation=1`, []any{shape.Routes}},
 		{`INSERT INTO proxy_scrape_site (proxy_id,scrape_site_id)
 SELECT n,(?::bigint[])[1+(n%?)] FROM generate_series(1,?::bigint) n`, []any{"{" + strings.Join(sources, ",") + "}", shape.Sources, shape.Routes}},
-		{`ANALYZE`, nil},
 	} {
 		if err := db.Exec(statement.sql, statement.args...).Error; err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := testdb.AnalyzeSchema(db); err != nil {
+		t.Fatal(err)
 	}
 	return owners, judge
 }

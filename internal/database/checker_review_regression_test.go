@@ -17,6 +17,7 @@ import (
 	"maglane/internal/platform/pg"
 	"maglane/internal/platform/schema"
 	"maglane/internal/readmodel"
+	testdb "maglane/internal/testkit/db"
 )
 
 func seedCheckerTag(t *testing.T, db *gorm.DB, workspaceID uint, name string) domain.ProxyTag {
@@ -400,7 +401,7 @@ func TestSmallSourceHealthAggregatesCandidatesPostgres(t *testing.T) {
 	if err := db.Exec(`INSERT INTO proxy_scrape_site (proxy_id,scrape_site_id,created_at) VALUES (?,?,CURRENT_TIMESTAMP)`, proxy.ID, site.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec("ANALYZE").Error; err != nil {
+	if err := testdb.AnalyzeSchema(db); err != nil {
 		t.Fatal(err)
 	}
 	capture := &checkerSourceQueryLogger{Interface: db.Logger}

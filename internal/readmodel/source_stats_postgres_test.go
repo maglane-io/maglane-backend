@@ -37,7 +37,7 @@ func TestSourceStatisticsRefreshCoalescesLargePoolPostgres(t *testing.T) {
 	if err := db.Exec(`INSERT INTO proxy_scrape_site (proxy_id,scrape_site_id) SELECT n,? FROM generate_series(1,?::bigint) n`, site.ID, routes).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec("ANALYZE").Error; err != nil {
+	if err := testdb.AnalyzeSchema(db); err != nil {
 		t.Fatal(err)
 	}
 	sourceStatsDirtyMu.Lock()

@@ -47,11 +47,13 @@ func TestRecentChecksEvidenceLookupsAreBoundedPostgres(t *testing.T) {
 		{`INSERT INTO user_proxies (workspace_id,proxy_id,state) SELECT ?,n,'active' FROM generate_series(100,?) n`, []any{a.ID, 98 + routes}},
 		{`INSERT INTO proxy_latest_statistics (workspace_id,config_key,proxy_id,protocol_id,alive,statistic_id,response_time,checked_at) SELECT workspace_id,?,proxy_id,1,proxy_id%2=0,proxy_id,50,'2026-10-01'::timestamptz+proxy_id*interval '1 second' FROM user_proxies WHERE workspace_id=? AND proxy_id>=100`, []any{key, a.ID}},
 		{`INSERT INTO user_proxy_filter_indexes (workspace_id,proxy_id,host,ip_address,port,state,alive,latest_check) SELECT workspace_id,proxy_id,'192.0.2.2','192.0.2.2',8080,'active',proxy_id%2=0,'2026-10-01'::timestamptz+proxy_id*interval '1 second' FROM user_proxies WHERE workspace_id=? AND proxy_id>=100`, []any{a.ID}},
-		{`ANALYZE`, nil},
 	} {
 		if err := db.Exec(stmt.sql, stmt.args...).Error; err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := testdb.AnalyzeSchema(db); err != nil {
+		t.Fatal(err)
 	}
 	queries := &testdb.QueryRecorder{Interface: db.Logger}
 	pg.DB = db.Session(&gorm.Session{Logger: queries})

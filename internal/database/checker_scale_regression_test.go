@@ -63,7 +63,7 @@ func TestCheckerRefreshScalePostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := db.Exec("ANALYZE").Error; err != nil {
+	if err := testdb.AnalyzeSchema(db); err != nil {
 		t.Fatal(err)
 	}
 	stopped, stop := context.WithCancel(context.Background())

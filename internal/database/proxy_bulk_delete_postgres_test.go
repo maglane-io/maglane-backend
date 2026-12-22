@@ -16,6 +16,7 @@ import (
 	"maglane/internal/platform/pg"
 	"maglane/internal/platform/schema"
 	"maglane/internal/readmodel"
+	testdb "maglane/internal/testkit/db"
 )
 
 type bulkDeleteQueryLog struct {
@@ -101,7 +102,7 @@ SELECT workspace_id,proxy_id,? FROM user_proxies WHERE workspace_id=? AND proxy_
 			t.Fatal(err)
 		}
 	}
-	if err := db.Exec("ANALYZE").Error; err != nil {
+	if err := testdb.AnalyzeSchema(db); err != nil {
 		t.Fatal(err)
 	}
 	if err := readmodel.RefreshWorkspaceScrapeSourceStats(db, ""); err != nil {

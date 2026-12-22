@@ -101,7 +101,6 @@ FROM workspaces w CROSS JOIN generate_series(1,?::bigint) n WHERE n%4=0 OR n IN 
 		{`INSERT INTO user_proxy_filter_indexes (workspace_id,proxy_id,host,ip_address,port,state,alive,alive_http,latest_check,response_time,reputation_label,reputation_score)
 SELECT w.id,n,'192.0.2.1','192.0.2.1',3128,'active',FALSE,FALSE,'2026-09-01'::timestamptz,99,'neutral',50
 FROM workspaces w CROSS JOIN generate_series(1,?::bigint) n`, []any{routes}},
-		{`ANALYZE`, nil},
 	}
 	setupStart := time.Now()
 	for _, statement := range statements {
@@ -109,6 +108,9 @@ FROM workspaces w CROSS JOIN generate_series(1,?::bigint) n`, []any{routes}},
 		if err := db.Exec(statement.sql, statement.args...).Error; err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := testdb.AnalyzeSchema(db); err != nil {
+		t.Fatal(err)
 	}
 	for _, key := range foreignKeys {
 		if err := db.Exec("ALTER TABLE " + key.TableName + " ADD CONSTRAINT " + pg.QuoteIdentifier(key.ConstraintName) + " " + key.Definition + " NOT VALID").Error; err != nil {

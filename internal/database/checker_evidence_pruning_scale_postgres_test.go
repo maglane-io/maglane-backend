@@ -54,11 +54,13 @@ WHERE c.conrelid IN ('user_proxies'::regclass,'proxy_latest_statistics'::regclas
 		`ANALYZE user_proxies`,
 		fmt.Sprintf(`INSERT INTO proxy_latest_statistics (workspace_id,config_key,transport_protocol,proxy_id,protocol_id,alive,statistic_id,checked_at)
 SELECT w.id,'current','tcp',n,1,TRUE,n,CURRENT_TIMESTAMP FROM workspaces w CROSS JOIN generate_series(1,%d) n`, routes),
-		`ANALYZE`,
 	} {
 		if err := db.Exec(statement).Error; err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := testdb.AnalyzeSchema(db); err != nil {
+		t.Fatal(err)
 	}
 	for _, key := range foreignKeys {
 		if err := db.Exec("ALTER TABLE " + key.TableName + " ADD CONSTRAINT " + pg.QuoteIdentifier(key.ConstraintName) + " " + key.Definition + " NOT VALID").Error; err != nil {
