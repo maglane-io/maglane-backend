@@ -3,11 +3,18 @@ package checker
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"maglane/internal/checkerconfig"
+	"maglane/internal/checkpace"
 	"maglane/internal/domain"
+	proxyqueue "maglane/internal/jobs/queue/proxy"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
 
@@ -238,15 +245,25 @@ func TestFailureTrackingRetainsCommittedDeletionsOnActionError(t *testing.T) {
 			}
 			proxy.Workspaces = workspaces
 			removed, _ := r.handleFailureTracking(proxy, map[uint]bool{}, map[uint]bool{workspaces[0].ID: true, workspaces[1].ID: true})
-			if len(removed) != 1 {
-				t.Fatalf("committed removal lost after %s: %v", failure, removed)
+			wantRemoved := 1
+			if failure == "inactive lookup" {
+				// Batched actions commit all deletions before the single batched
+				// inactive-route lookup runs, so both committed removals must be retained.
+				wantRemoved = 2
+			}
+			if len(removed) != wantRemoved {
+				t.Fatalf("committed removal lost after %s: got %v, want %d", failure, removed, wantRemoved)
 			}
 			if _, exists := removed[workspaces[0].ID]; !exists {
 				t.Fatalf("wrong workspace removed: %v", removed)
 			}
 			filtered := filterRemovedWorkspaces(proxy, removed)
-			if len(filtered.Workspaces) != 1 || filtered.Workspaces[0].ID != workspaces[1].ID {
-				t.Fatal("deleted workspace would remain in the queue payload")
+			if failure == "later deletion" {
+				if len(filtered.Workspaces) != 1 || filtered.Workspaces[0].ID != workspaces[1].ID {
+					t.Fatal("deleted workspace would remain in the queue payload")
+				}
+			} else if len(filtered.Workspaces) != 0 {
+				t.Fatalf("deleted workspaces remained in the queue payload: %v", filtered.Workspaces)
 			}
 			var count int64
 			if err := db.Model(&domain.ManagedProxy{}).Where("workspace_id = ? AND proxy_id = ?", workspaces[0].ID, proxy.ID).Count(&count).Error; err != nil || count != 0 {
@@ -313,5 +330,247 @@ func TestFailureTrackerResetsOnSuccess(t *testing.T) {
 	}
 	if state.ConsecutiveFailures != 0 {
 		t.Fatalf("consecutive failures after reset = %d, want 0", state.ConsecutiveFailures)
+	}
+}
+
+func TestFailureTrackerUnblocksHealthyRequestsWhileActionsRun(t *testing.T) {
+	r := startTestRuntime(t)
+	db := setupCheckerTestDB(t)
+
+	ws := domain.Workspace{
+		Name:                       "Pipeline isolation",
+		AutoRemoveFailingProxies:   true,
+		AutoRemoveFailureThreshold: 1,
+		FailureAction:              domain.FailureActionDelete,
+	}
+	if err := db.Create(&ws).Error; err != nil {
+		t.Fatal(err)
+	}
+	failingProxy := domain.Proxy{IP: "10.0.1.1", Port: 8080}
+	healthyProxy := domain.Proxy{IP: "10.0.1.2", Port: 8080}
+	nextHealthyProxy := domain.Proxy{IP: "10.0.1.3", Port: 8080}
+	for _, p := range []*domain.Proxy{&failingProxy, &healthyProxy, &nextHealthyProxy} {
+		if err := db.Create(p).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&domain.ManagedProxy{WorkspaceID: ws.ID, ProxyID: p.ID, ConsecutiveFailures: 2}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	actionEntered := make(chan struct{})
+	releaseAction := make(chan struct{})
+	var enteredOnce sync.Once
+	// Block inside ApplyManagedProxyFailureActions on the post-commit inactive
+	// route lookup so SQLite shared-cache tests do not hold a table write lock
+	// while the next healthy streak batch writes to user_proxies.
+	if err := db.Callback().Query().Before("gorm:query").Register("test:block_failure_action", func(tx *gorm.DB) {
+		if tx.Statement.Table == "proxies" {
+			enteredOnce.Do(func() { close(actionEntered) })
+			<-releaseAction
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		select {
+		case <-releaseAction:
+		default:
+			close(releaseAction)
+		}
+	})
+
+	actionDone := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		removed, orphaned, err := r.processFailureEvents(ctx, failingProxy.ID, []failureEvent{{
+			WorkspaceID:       ws.ID,
+			Success:           false,
+			AutoRemove:        true,
+			FailureThreshold:  1,
+			FailureAction:     domain.FailureActionDelete,
+			HasEligibleChecks: true,
+		}})
+		if err != nil {
+			actionDone <- err
+			return
+		}
+		if _, ok := removed[ws.ID]; !ok || len(orphaned) != 1 {
+			actionDone <- errors.New("unexpected action result")
+			return
+		}
+		actionDone <- nil
+	}()
+
+	// Submit a healthy reset right alongside the failing proxy (same batch).
+	healthyDone := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, _, err := r.processFailureEvents(ctx, healthyProxy.ID, []failureEvent{{
+			WorkspaceID:       ws.ID,
+			Success:           true,
+			AutoRemove:        true,
+			FailureThreshold:  1,
+			FailureAction:     domain.FailureActionDelete,
+			HasEligibleChecks: true,
+		}})
+		healthyDone <- err
+	}()
+
+	select {
+	case <-actionEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("failure action stage did not start")
+	}
+
+	// Same-batch healthy check must complete while the delete stage is blocked.
+	select {
+	case err := <-healthyDone:
+		if err != nil {
+			t.Fatalf("same-batch healthy check failed: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("same-batch healthy check was blocked by failure action")
+	}
+
+	// A subsequent healthy check in a later batch must also complete while the
+	// delete stage is still blocked.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, _, err := r.processFailureEvents(ctx, nextHealthyProxy.ID, []failureEvent{{
+		WorkspaceID:       ws.ID,
+		Success:           true,
+		AutoRemove:        true,
+		FailureThreshold:  1,
+		FailureAction:     domain.FailureActionDelete,
+		HasEligibleChecks: true,
+	}}); err != nil {
+		t.Fatalf("subsequent healthy batch was blocked by failure action: %v", err)
+	}
+
+	close(releaseAction)
+	select {
+	case err := <-actionDone:
+		if err != nil {
+			t.Fatalf("failure action failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("failure action did not finish after release")
+	}
+}
+
+func TestWorkerSkipsOwnershipCheckAfterOrphanedFailureAction(t *testing.T) {
+	t.Setenv("PROXY_QUEUE_ENCRYPT_CREDENTIALS", "false")
+	db := setupCheckerTestDB(t)
+
+	ws := domain.Workspace{
+		Name:                       "Skip ownership",
+		HTTPProtocol:               true,
+		Timeout:                    1000,
+		Retries:                    0,
+		AutoRemoveFailingProxies:   true,
+		AutoRemoveFailureThreshold: 1,
+		FailureAction:              domain.FailureActionPause,
+	}
+	if err := db.Create(&ws).Error; err != nil {
+		t.Fatal(err)
+	}
+	proxy := domain.Proxy{IP: "10.0.2.1", Port: 8080}
+	if err := proxy.GenerateHash(); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&proxy).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&domain.ManagedProxy{WorkspaceID: ws.ID, ProxyID: proxy.ID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	proxy.Workspaces = []domain.Workspace{ws}
+
+	judge := &domain.Judge{ID: 1, FullString: "http://judge.example.test/check"}
+	snapshot := checkerconfig.Build(ws, nil, []domain.JudgeWithRegex{{Judge: judge, Regex: "ok"}}, nil)
+
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+
+	pace := checkpace.NewPacer()
+	q := proxyqueue.NewRedisProxyQueue(client, pace)
+	origQueue := proxyqueue.PublicProxyQueue
+	origLookup := lookupCheckerWorkspace
+	origCheck := checkProxyWithRetries
+	origEnqueue := enqueueProxyStatistic
+	proxyqueue.PublicProxyQueue = *q
+	lookupCheckerWorkspace = func(id uint) (*checkerconfig.Workspace, bool) {
+		if id == ws.ID {
+			return snapshot, true
+		}
+		return nil, true
+	}
+	checked := make(chan struct{}, 1)
+	checkProxyWithRetries = func(domain.Proxy, *domain.Judge, string, string, uint16, uint8, *requestMeter) (string, error, int64, uint8) {
+		select {
+		case checked <- struct{}{}:
+		default:
+		}
+		return "", errors.New("connection refused"), 5, 0
+	}
+	enqueueProxyStatistic = func(domain.ProxyStatistic, []uint) {}
+	t.Cleanup(func() {
+		proxyqueue.PublicProxyQueue = origQueue
+		lookupCheckerWorkspace = origLookup
+		checkProxyWithRetries = origCheck
+		enqueueProxyStatistic = origEnqueue
+	})
+
+	var ownershipQueries atomic.Int64
+	if err := db.Callback().Query().Before("gorm:query").Register("test:count_ownership", func(tx *gorm.DB) {
+		if tx.Statement.Table == "user_proxies" && tx.Statement.Distinct {
+			ownershipQueries.Add(1)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := q.AddToQueueNow([]domain.Proxy{proxy}); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := NewRuntime(pace)
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); rt.RunBatchers(ctx) }()
+	go func() { defer wg.Done(); rt.work(ctx) }()
+
+	select {
+	case <-checked:
+	case <-time.After(3 * time.Second):
+		cancel()
+		wg.Wait()
+		t.Fatal("worker did not check proxy")
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		exists, err := client.Exists(context.Background(), "proxy:"+string(proxy.Hash)).Result()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if exists == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	wg.Wait()
+
+	if exists, err := client.Exists(context.Background(), "proxy:"+string(proxy.Hash)).Result(); err != nil || exists != 0 {
+		t.Fatalf("orphaned proxy stayed in queue: exists=%d err=%v", exists, err)
+	}
+	if got := ownershipQueries.Load(); got != 0 {
+		t.Fatalf("ownership verifier ran %d queries for an already-removed orphaned proxy, want 0", got)
 	}
 }

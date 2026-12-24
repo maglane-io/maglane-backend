@@ -21,3 +21,23 @@ func TestUint64ArrayLiteral(t *testing.T) {
 		})
 	}
 }
+
+func TestUintArrayLiteral(t *testing.T) {
+	cases := []struct {
+		name string
+		in   []uint
+		want string
+	}{
+		{name: "nil", in: nil, want: "{}"},
+		{name: "empty", in: []uint{}, want: "{}"},
+		{name: "single", in: []uint{7}, want: "{7}"},
+		{name: "multiple", in: []uint{1, 2, 4294967295}, want: "{1,2,4294967295}"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := UintArrayLiteral(tc.in); got != tc.want {
+				t.Fatalf("UintArrayLiteral(%v) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
