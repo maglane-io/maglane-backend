@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -554,4 +555,84 @@ func useUniformPace(t testing.TB, queue *RedisProxyQueue, interval time.Duration
 	pace := checkpace.NewPacer()
 	pace.Publish(checkpace.Uniform(interval, interval))
 	queue.pace = pace
+}
+
+func TestRemoveFromQueue_BulkMultiShardAndMixedLease(t *testing.T) {
+	redisServer, err := miniredis.Run()
+	if err != nil {
+		t.Fatalf("miniredis.Run failed: %v", err)
+	}
+	defer redisServer.Close()
+
+	client := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
+	defer client.Close()
+
+	queue := NewRedisProxyQueue(client, nil)
+	ctx := context.Background()
+
+	// Exceed one 2,000-proxy flush batch so multiple variadic UNLINK/ZREM
+	// pipelines execute across all shards and the legacy queue key.
+	const total = 2500
+	proxies := make([]domain.Proxy, total)
+	pipe := client.Pipeline()
+	for i := range proxies {
+		hash := []byte(fmt.Sprintf("bulk-remove-hash-%05d", i))
+		proxies[i] = domain.Proxy{Hash: hash}
+		member := string(hash)
+		pipe.Set(ctx, proxyKeyPrefix+member, "payload", 0)
+		pipe.ZAdd(ctx, queue.queueKeyForMember(member), redis.Z{Score: 1000, Member: member})
+		pipe.ZAdd(ctx, legacyQueueKey, redis.Z{Score: 1000, Member: member})
+	}
+	// Seed one leased proxy to verify flushing unleased batches before leased
+	// removal preserves exact lease-checked behavior.
+	leasedHash := []byte("bulk-remove-leased-hash")
+	leasedMember := string(leasedHash)
+	leasedQueueKey := queue.queueKeyForMember(leasedMember)
+	leasedScore := int64(2000)
+	pipe.Set(ctx, proxyKeyPrefix+leasedMember, "leased-payload", 0)
+	pipe.ZAdd(ctx, leasedQueueKey, redis.Z{Score: float64(leasedScore) + leaseScoreMarker, Member: leasedMember})
+	if _, err := pipe.Exec(ctx); err != nil {
+		t.Fatalf("seed redis: %v", err)
+	}
+
+	mixed := append(proxies, domain.Proxy{
+		Hash: leasedHash,
+		QueueLease: &domain.ProxyQueueLease{
+			ScoreMS:  leasedScore,
+			QueueKey: leasedQueueKey,
+			Payload:  "leased-payload",
+		},
+	})
+	if err := queue.RemoveFromQueue(mixed); err != nil {
+		t.Fatalf("RemoveFromQueue failed: %v", err)
+	}
+
+	for _, key := range append([]string{legacyQueueKey}, queue.queueShardKeys...) {
+		count, err := client.ZCard(ctx, key).Result()
+		if err != nil {
+			t.Fatalf("ZCard(%s): %v", key, err)
+		}
+		if count != 0 {
+			t.Fatalf("queue %s still has %d members", key, count)
+		}
+	}
+	if keys := redisServer.Keys(); len(keys) != 0 {
+		t.Fatalf("expected all payload and queue keys removed, remaining=%d", len(keys))
+	}
+
+	// Verify stale lease after an unleased prefix still returns ErrProxyLeaseLost.
+	stale := []domain.Proxy{
+		{Hash: []byte("unleased-before-stale")},
+		{
+			Hash: leasedHash,
+			QueueLease: &domain.ProxyQueueLease{
+				ScoreMS:  leasedScore,
+				QueueKey: leasedQueueKey,
+				Payload:  "leased-payload",
+			},
+		},
+	}
+	if err := queue.RemoveFromQueue(stale); !errors.Is(err, ErrProxyLeaseLost) {
+		t.Fatalf("expected ErrProxyLeaseLost, got %v", err)
+	}
 }
