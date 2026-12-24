@@ -256,13 +256,24 @@ func (r *Runtime) work(parent context.Context) {
 		}
 
 		if len(orphaned) > 0 {
+			removedCurrent := false
 			for i := range orphaned {
 				if orphaned[i].ID == proxy.ID {
+					if len(orphaned[i].Hash) == 0 {
+						orphaned[i].Hash = proxy.Hash
+					}
 					orphaned[i].QueueLease = proxy.QueueLease
+					removedCurrent = true
 				}
 			}
 			if err := proxyqueue.PublicProxyQueue.RemoveFromQueue(orphaned); err != nil {
-				log.Error("failed to remove orphaned proxies from queue", "error", err)
+				if !errors.Is(err, proxyqueue.ErrProxyLeaseLost) {
+					log.Error("failed to remove orphaned proxies from queue", "error", err)
+				}
+			} else if removedCurrent {
+				// The current route is already gone from Redis under its lease,
+				// so skip the redundant ownership verification and removal.
+				continue
 			}
 		}
 

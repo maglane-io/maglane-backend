@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"maglane/internal/database"
@@ -18,6 +19,7 @@ import (
 const (
 	failureBatchWindow       = 50 * time.Millisecond
 	failureBatchMaxItems     = 8192
+	failureActionQueueDepth  = 64
 	failureSQLChunkSize      = 200
 	failureQueryTimeout      = 5 * time.Second
 	failureProcessingTimeout = 10 * time.Second
@@ -74,6 +76,18 @@ type failurePair struct {
 	proxyID     uint64
 }
 
+type failureActionItem struct {
+	request     *failureRequest
+	workspaceID uint
+	proxyID     uint64
+	action      string
+}
+
+type failureActionBatch struct {
+	requests []*failureRequest
+	items    []failureActionItem
+}
+
 func (r *Runtime) processFailureEvents(ctx context.Context, proxyID uint64, events []failureEvent) (map[uint]struct{}, []domain.Proxy, error) {
 	return r.failures.Submit(ctx, proxyID, events)
 }
@@ -121,8 +135,21 @@ func (ft *failureTracker) Submit(ctx context.Context, proxyID uint64, events []f
 
 // run batches requests until ctx ends. Requests already received are then
 // processed before it returns, so stopping it after the workers that submit
-// to it loses nothing.
+// to it loses nothing. Triggered pause/delete actions run on a dedicated
+// coalescing stage so healthy and sub-threshold checks never wait behind them.
 func (ft *failureTracker) run(ctx context.Context) {
+	actionCh := make(chan failureActionBatch, failureActionQueueDepth)
+	var actionWG sync.WaitGroup
+	actionWG.Add(1)
+	go func() {
+		defer actionWG.Done()
+		ft.runActions(actionCh)
+	}()
+	defer func() {
+		close(actionCh)
+		actionWG.Wait()
+	}()
+
 	batch := make([]*failureRequest, 0, failureBatchMaxItems)
 	var timer *time.Timer
 	var timerC <-chan time.Time
@@ -134,7 +161,7 @@ func (ft *failureTracker) run(ctx context.Context) {
 		items := make([]*failureRequest, len(batch))
 		copy(items, batch)
 		batch = batch[:0]
-		ft.processBatch(items)
+		ft.processBatch(items, actionCh)
 	}
 
 	for {
@@ -179,7 +206,7 @@ func (ft *failureTracker) run(ctx context.Context) {
 	}
 }
 
-func (ft *failureTracker) processBatch(batch []*failureRequest) {
+func (ft *failureTracker) processBatch(batch []*failureRequest, actionCh chan<- failureActionBatch) {
 	active := make([]*failureRequest, 0, len(batch))
 	for _, req := range batch {
 		if req == nil {
@@ -236,51 +263,140 @@ func (ft *failureTracker) processBatch(batch []*failureRequest) {
 		return
 	}
 
-	responses := make(map[*failureRequest]*failureResponse, len(active))
-	for _, req := range active {
-		responses[req] = &failureResponse{}
-	}
-
+	var actionItems []failureActionItem
+	var hasAction map[*failureRequest]struct{}
 	for _, entry := range increments {
 		if !entry.autoRemove || entry.threshold == 0 {
 			continue
 		}
-		count := failureCount(counts, entry)
-		if count < uint16(entry.threshold) {
+		if failureCount(counts, entry) < uint16(entry.threshold) {
 			continue
 		}
-		var changed bool
-		var inactive []domain.Proxy
-		var actionErr error
-		action := domain.Workspace{FailureAction: entry.action}.EffectiveFailureAction()
-		if action == domain.FailureActionDelete {
-			changed, inactive, actionErr = database.DeleteActiveManagedProxy(entry.workspaceID, entry.proxyID)
-		} else {
-			changed, inactive, actionErr = database.PauseManagedProxy(entry.workspaceID, entry.proxyID, domain.ManagedProxyPauseReasonFailure)
+		if hasAction == nil {
+			hasAction = make(map[*failureRequest]struct{})
 		}
-		// An action may have committed before its inactive-route lookup fails.
-		// Keep those ownership changes, including earlier actions in this batch.
-		if changed {
-			resp := responses[entry.request]
-			resp.markRemoved(entry.workspaceID)
-			resp.orphaned = append(resp.orphaned, inactive...)
-		}
-		if actionErr != nil {
-			log.Error("apply managed proxy failure action", "proxy_id", entry.proxyID, "workspace_id", entry.workspaceID, "action", action, "error", actionErr)
-			for _, req := range active {
-				resp := responses[req]
-				resp.err = actionErr
-				req.respond(*resp)
-			}
-			return
-		}
-		if !changed {
-			continue
-		}
-		log.Info("applied managed proxy failure action", "proxy_id", entry.proxyID, "workspace_id", entry.workspaceID, "action", action, "failures", count)
+		hasAction[entry.request] = struct{}{}
+		actionItems = append(actionItems, failureActionItem{
+			request:     entry.request,
+			workspaceID: entry.workspaceID,
+			proxyID:     entry.proxyID,
+			action:      entry.action,
+		})
 	}
 
+	if len(actionItems) == 0 {
+		for _, req := range active {
+			req.respond(failureResponse{})
+		}
+		return
+	}
+
+	// Unblock every worker without a threshold action immediately, before any
+	// pause or delete writes run.
+	actionRequests := make([]*failureRequest, 0, len(hasAction))
 	for _, req := range active {
+		if _, ok := hasAction[req]; !ok {
+			req.respond(failureResponse{})
+			continue
+		}
+		actionRequests = append(actionRequests, req)
+	}
+
+	actionCh <- failureActionBatch{
+		requests: actionRequests,
+		items:    actionItems,
+	}
+}
+
+// runActions drains triggered failure-action batches, coalescing any additional
+// batches that queued while a previous transaction ran so bursts share one
+// database transaction without adding timer latency under light load.
+func (ft *failureTracker) runActions(actionCh <-chan failureActionBatch) {
+	for first := range actionCh {
+		requests := first.requests
+		items := first.items
+	drain:
+		for len(items) < failureBatchMaxItems {
+			select {
+			case next, ok := <-actionCh:
+				if !ok {
+					break drain
+				}
+				requests = append(requests, next.requests...)
+				items = append(items, next.items...)
+			default:
+				break drain
+			}
+		}
+		ft.processActionBatch(requests, items)
+	}
+}
+
+func (ft *failureTracker) processActionBatch(requests []*failureRequest, items []failureActionItem) {
+	if len(requests) == 0 {
+		return
+	}
+
+	dbRequests := make([]database.ManagedProxyFailureActionRequest, len(items))
+	for i, item := range items {
+		dbRequests[i] = database.ManagedProxyFailureActionRequest{
+			WorkspaceID: item.workspaceID,
+			ProxyID:     item.proxyID,
+			Action:      item.action,
+		}
+	}
+
+	res, actionErr := database.ApplyManagedProxyFailureActions(dbRequests)
+
+	responses := make(map[*failureRequest]*failureResponse, len(requests))
+	for _, req := range requests {
+		responses[req] = &failureResponse{}
+	}
+	seenOrphanByReq := make(map[*failureRequest]map[uint64]struct{})
+	countedPairs := make(map[database.ManagedProxyFailureActionKey]struct{}, len(res.Changed))
+	var pausedCount, deletedCount int
+
+	for _, item := range items {
+		key := database.ManagedProxyFailureActionKey{WorkspaceID: item.workspaceID, ProxyID: item.proxyID}
+		if _, ok := res.Changed[key]; !ok {
+			continue
+		}
+		resp := responses[item.request]
+		resp.markRemoved(item.workspaceID)
+		if orphan, isInactive := res.Inactive[item.proxyID]; isInactive {
+			seen := seenOrphanByReq[item.request]
+			if seen == nil {
+				seen = make(map[uint64]struct{}, 1)
+				seenOrphanByReq[item.request] = seen
+			}
+			if _, dup := seen[orphan.ID]; !dup {
+				seen[orphan.ID] = struct{}{}
+				resp.orphaned = append(resp.orphaned, orphan)
+			}
+		}
+		if _, counted := countedPairs[key]; !counted {
+			countedPairs[key] = struct{}{}
+			if (domain.Workspace{FailureAction: item.action}).EffectiveFailureAction() == domain.FailureActionDelete {
+				deletedCount++
+			} else {
+				pausedCount++
+			}
+		}
+	}
+
+	if actionErr != nil {
+		log.Error("apply managed proxy failure actions", "requested", len(items), "changed", len(res.Changed), "error", actionErr)
+		for _, req := range requests {
+			resp := responses[req]
+			resp.err = actionErr
+			req.respond(*resp)
+		}
+		return
+	}
+	if pausedCount > 0 || deletedCount > 0 {
+		log.Info("applied managed proxy failure actions", "paused", pausedCount, "deleted", deletedCount, "orphaned", len(res.Inactive))
+	}
+	for _, req := range requests {
 		req.respond(*responses[req])
 	}
 }

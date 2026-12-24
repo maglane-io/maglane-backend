@@ -9,6 +9,7 @@ import (
 	"maglane/internal/config"
 	"maglane/internal/domain"
 	"maglane/internal/platform/pg"
+	"maglane/internal/readmodel"
 
 	"gorm.io/gorm"
 )
@@ -30,6 +31,7 @@ func CleanupAutoRemovalViolations(ctx context.Context) (int64, []domain.Proxy, [
 		ProxyID     uint64
 	}
 
+	hasFilterIndex := db.Migrator().HasTable(&domain.WorkspaceProxyFilterIndex{})
 	var (
 		batch          []target
 		total          int64
@@ -51,8 +53,10 @@ func CleanupAutoRemovalViolations(ctx context.Context) (int64, []domain.Proxy, [
 		}
 
 		perWorkspace := make(map[uint][]uint64)
+		pausedPairs := make([]readmodel.WorkspaceProxyPair, 0, len(batch))
 		for _, item := range batch {
 			perWorkspace[item.WorkspaceID] = append(perWorkspace[item.WorkspaceID], item.ProxyID)
+			pausedPairs = append(pausedPairs, readmodel.WorkspaceProxyPair{WorkspaceID: item.WorkspaceID, ProxyID: item.ProxyID})
 		}
 
 		now := time.Now().UTC()
@@ -67,12 +71,14 @@ func CleanupAutoRemovalViolations(ctx context.Context) (int64, []domain.Proxy, [
 			if result.Error != nil {
 				return result.Error
 			}
-			if err := refreshManagedProxyLifecycleReadModels(tx, workspaceID, proxyIDs); err != nil {
-				return err
-			}
 			total += result.RowsAffected
 			for _, proxyID := range proxyIDs {
 				pausedProxyIDs[proxyID] = struct{}{}
+			}
+		}
+		if hasFilterIndex {
+			if err := readmodel.MarkWorkspaceProxyFilterIndexesPaused(tx, pausedPairs, domain.ManagedProxyPauseReasonFailure); err != nil {
+				return err
 			}
 		}
 

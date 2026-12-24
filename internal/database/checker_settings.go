@@ -483,6 +483,161 @@ SELECT COUNT(*),(SELECT COUNT(*)>0 FROM recorded) FROM removed`
 	return removed, changed, err
 }
 
+// deleteActiveManagedRoutesBatchPostgres deletes active managed proxies across
+// one or more workspaces in a single lock-ordered CTE. Workspaces with checker
+// overrides are locked first in ascending id order, followed by active
+// user_proxies rows in primary-key order (re-verifying state='active' under
+// READ COMMITTED EvalPlanQual so concurrent pauses cannot lose tags or record
+// deleted tombstones). Child tag assignments and checker plans are pre-deleted
+// in bulk before deleting user_proxies.
+func deleteActiveManagedRoutesBatchPostgres(tx *gorm.DB, pairs []readmodel.WorkspaceProxyPair) ([]readmodel.WorkspaceProxyPair, []uint, error) {
+	if len(pairs) == 0 {
+		return nil, nil, nil
+	}
+	wsIDs := make([]uint, len(pairs))
+	proxyIDs := make([]uint64, len(pairs))
+	for i, pair := range pairs {
+		wsIDs[i] = pair.WorkspaceID
+		proxyIDs[i] = pair.ProxyID
+	}
+
+	const query = `
+WITH req(workspace_id, proxy_id) AS MATERIALIZED (
+	SELECT workspace_id, proxy_id
+	FROM unnest(CAST(? AS bigint[]), CAST(? AS bigint[])) AS t(workspace_id, proxy_id)
+),
+target AS MATERIALIZED (
+	SELECT up.workspace_id, up.proxy_id
+	FROM req
+	JOIN user_proxies up
+	  ON up.workspace_id = req.workspace_id
+	 AND up.proxy_id = req.proxy_id
+	 AND up.state = ?
+),
+affected AS MATERIALIZED (
+	SELECT cp.workspace_id, cp.proxy_id
+	FROM target t
+	JOIN proxy_checker_plans cp
+	  ON cp.workspace_id = t.workspace_id AND cp.proxy_id = t.proxy_id
+	UNION
+	SELECT c.workspace_id, c.proxy_id
+	FROM target t
+	JOIN checker_proxy_changes c
+	  ON c.workspace_id = t.workspace_id AND c.proxy_id = t.proxy_id
+),
+locked_workspaces AS MATERIALIZED (
+	SELECT w.id
+	FROM workspaces w
+	WHERE w.id IN (SELECT workspace_id FROM affected)
+	ORDER BY w.id
+	FOR UPDATE OF w
+),
+locked_active AS MATERIALIZED (
+	SELECT up.workspace_id, up.proxy_id
+	FROM target t
+	JOIN user_proxies up
+	  ON up.workspace_id = t.workspace_id
+	 AND up.proxy_id = t.proxy_id
+	WHERE up.state = ?
+	  AND (SELECT COUNT(*) FROM locked_workspaces) >= 0
+	ORDER BY up.workspace_id, up.proxy_id
+	FOR UPDATE OF up
+),
+live_affected AS MATERIALIZED (
+	SELECT a.workspace_id, a.proxy_id
+	FROM affected a
+	JOIN locked_active la
+	  ON la.workspace_id = a.workspace_id AND la.proxy_id = a.proxy_id
+),
+revision AS (
+	UPDATE workspaces w
+	SET checker_revision = w.checker_revision + 1,
+	    checker_dirty = TRUE
+	FROM (SELECT DISTINCT workspace_id FROM live_affected) aw
+	WHERE w.id = aw.workspace_id
+	RETURNING w.id, w.checker_revision
+),
+recorded AS (
+	INSERT INTO checker_proxy_changes (workspace_id, proxy_id, revision, deleted)
+	SELECT r.id, a.proxy_id, r.checker_revision, TRUE
+	FROM revision r
+	JOIN live_affected a ON a.workspace_id = r.id
+	ORDER BY r.id, a.proxy_id
+	ON CONFLICT (workspace_id, proxy_id) DO UPDATE
+		SET revision = excluded.revision,
+		    deleted = TRUE,
+		    updated_at = CURRENT_TIMESTAMP
+	RETURNING workspace_id, proxy_id
+),
+del_tags AS (
+	DELETE FROM proxy_tag_assignments pta
+	USING locked_active la
+	WHERE pta.workspace_id = la.workspace_id
+	  AND pta.proxy_id = la.proxy_id
+	  AND (SELECT COUNT(*) FROM recorded) >= 0
+	RETURNING 1
+),
+del_plans AS (
+	DELETE FROM proxy_checker_plans cp
+	USING live_affected la
+	WHERE cp.workspace_id = la.workspace_id
+	  AND cp.proxy_id = la.proxy_id
+	  AND (SELECT COUNT(*) FROM recorded) >= 0
+	RETURNING 1
+),
+removed AS (
+	DELETE FROM user_proxies up
+	USING locked_active la
+	WHERE up.workspace_id = la.workspace_id
+	  AND up.proxy_id = la.proxy_id
+	  AND (SELECT COUNT(*) FROM del_tags) >= 0
+	  AND (SELECT COUNT(*) FROM del_plans) >= 0
+	RETURNING up.workspace_id, up.proxy_id
+)
+SELECT
+	r.workspace_id,
+	r.proxy_id,
+	EXISTS (SELECT 1 FROM recorded rec WHERE rec.workspace_id = r.workspace_id) AS checker_changed
+FROM removed r`
+
+	rows, err := tx.Raw(
+		query,
+		pg.UintArrayLiteral(wsIDs),
+		pg.Uint64ArrayLiteral(proxyIDs),
+		domain.ManagedProxyStateActive,
+		domain.ManagedProxyStateActive,
+	).Rows()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+
+	deleted := make([]readmodel.WorkspaceProxyPair, 0, len(pairs))
+	var changedWorkspaces []uint
+	seenChangedWS := make(map[uint]struct{})
+	for rows.Next() {
+		var pair readmodel.WorkspaceProxyPair
+		var checkerChanged bool
+		if err := rows.Scan(&pair.WorkspaceID, &pair.ProxyID, &checkerChanged); err != nil {
+			return nil, nil, err
+		}
+		deleted = append(deleted, pair)
+		if checkerChanged {
+			if _, ok := seenChangedWS[pair.WorkspaceID]; !ok {
+				seenChangedWS[pair.WorkspaceID] = struct{}{}
+				changedWorkspaces = append(changedWorkspaces, pair.WorkspaceID)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, nil, err
+	}
+	return deleted, changedWorkspaces, nil
+}
+
 // Tombstones survive missed notifications. Once old deleted rows expire,
 // advance the full-refresh watermark so an older process cannot miss removal.
 func PruneDeletedCheckerRoutes(ctx context.Context, before time.Time, limit int) (int64, error) {
