@@ -231,46 +231,6 @@ func proxiesWithoutActiveManagement(db *gorm.DB, proxyIDs []uint64) ([]domain.Pr
 	return proxies, err
 }
 
-func collectOrphanProxyIDs(candidateIDs []int) ([]uint64, error) {
-	if len(candidateIDs) == 0 {
-		return nil, nil
-	}
-
-	var stillInUse []int
-	if err := pg.DB.Model(&domain.ManagedProxy{}).
-		Where("proxy_id IN ?", candidateIDs).
-		Distinct("proxy_id").
-		Pluck("proxy_id", &stillInUse).Error; err != nil {
-		return nil, err
-	}
-
-	inUseSet := make(map[int]struct{}, len(stillInUse))
-	for _, id := range stillInUse {
-		inUseSet[id] = struct{}{}
-	}
-
-	seen := make(map[int]struct{}, len(candidateIDs))
-	orphanIDs := make([]uint64, 0, len(candidateIDs))
-	for _, id := range candidateIDs {
-		if _, alreadySeen := seen[id]; alreadySeen {
-			continue
-		}
-		seen[id] = struct{}{}
-
-		if _, inUse := inUseSet[id]; inUse {
-			continue
-		}
-
-		orphanIDs = append(orphanIDs, uint64(id))
-	}
-
-	if len(orphanIDs) == 0 {
-		return nil, nil
-	}
-
-	return orphanIDs, nil
-}
-
 func GetExistingProxyIDSet(ctx context.Context, proxyIDs []uint64) (map[uint64]struct{}, error) {
 	if len(proxyIDs) == 0 {
 		return nil, nil

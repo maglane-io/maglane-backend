@@ -350,19 +350,33 @@ func (rpq *RedisProxyQueue) RemoveFromQueue(proxies []domain.Proxy) error {
 	}
 	ctx := rpq.baseContext()
 
-	const batchSize = 500
-	pipe := client.Pipeline()
-	opCount := 0
+	const batchProxies = 2000
+	proxyKeys := make([]string, 0, min(batchProxies, len(proxies)))
+	shardMembers := make(map[string][]any, len(rpq.queueShardKeys)+1)
+	legacyMembers := make([]any, 0, min(batchProxies, len(proxies)))
 
 	flush := func() error {
-		if opCount == 0 {
+		if len(proxyKeys) == 0 {
 			return nil
+		}
+		pipe := client.Pipeline()
+		pipe.Unlink(ctx, proxyKeys...)
+		for queueKey, members := range shardMembers {
+			if len(members) > 0 {
+				pipe.ZRem(ctx, queueKey, members...)
+			}
+		}
+		if len(legacyMembers) > 0 {
+			pipe.ZRem(ctx, legacyQueueKey, legacyMembers...)
 		}
 		if _, err := pipe.Exec(ctx); err != nil {
 			return fmt.Errorf("remove pipeline exec failed: %w", err)
 		}
-		pipe = client.Pipeline()
-		opCount = 0
+		proxyKeys = proxyKeys[:0]
+		for queueKey, members := range shardMembers {
+			shardMembers[queueKey] = members[:0]
+		}
+		legacyMembers = legacyMembers[:0]
 		return nil
 	}
 
@@ -375,6 +389,9 @@ func (rpq *RedisProxyQueue) RemoveFromQueue(proxies []domain.Proxy) error {
 		proxyKey := proxyKeyPrefix + hashKey
 		queueKey := rpq.queueKeyForMember(hashKey)
 		if proxy.QueueLease != nil {
+			if err := flush(); err != nil {
+				return err
+			}
 			removed, err := removeScript.Run(ctx, client,
 				[]string{proxyKey, proxy.QueueLease.QueueKey, legacyQueueKey}, hashKey, proxy.QueueLease.ScoreMS, proxy.QueueLease.Payload).Int64()
 			if err != nil {
@@ -386,16 +403,13 @@ func (rpq *RedisProxyQueue) RemoveFromQueue(proxies []domain.Proxy) error {
 			continue
 		}
 
-		pipe.Del(ctx, proxyKey)
-		opCount++
-		pipe.ZRem(ctx, queueKey, hashKey)
-		opCount++
+		proxyKeys = append(proxyKeys, proxyKey)
+		shardMembers[queueKey] = append(shardMembers[queueKey], hashKey)
 		if queueKey != legacyQueueKey {
-			pipe.ZRem(ctx, legacyQueueKey, hashKey)
-			opCount++
+			legacyMembers = append(legacyMembers, hashKey)
 		}
 
-		if opCount >= batchSize {
+		if len(proxyKeys) >= batchProxies {
 			if err := flush(); err != nil {
 				return err
 			}

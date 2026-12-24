@@ -38,12 +38,67 @@ This change adds zero cryptographic operations, JSON encodes, Redis commands,
 or database queries per proxy check. Deletion remains mutation-side work; the
 checker loop and queue payload/requeue behavior are unchanged.
 
-Reproduce with an isolated PostgreSQL database:
+### 2026-12-24 bulk deletion optimizations
+
+Further measurements on 2026-12-24 used Linux amd64 (Intel Core i7-12700H), Go
+1.27.5, and local disposable PostgreSQL 17 and Redis 7 containers.
+
+On `main` (`7685034`), deleting 200,000 routes in `TestBulkProxyDeletionPostgres`
+took 11.000 s (6.458 s in `deleteManagedRoutes`, 2.059 s loading full `Proxy`
+rows for orphans via GORM reflection, 0.916 s in orphan-ID and scrape-source
+lookups, 0.683 s deleting filter indexes in separate transactions, and 0.351 s
+refreshing scrape-source stats). Deleting 200,000 dead routes out of 400,000
+routes with `Filter=false, ProxyStatus="dead"` took 54.918 s and hit the 30 s
+context timeout in `RefreshWorkspaceScrapeSourceStats` (27.734 s in correlated
+`LATERAL` health lookups over the 200,000 surviving routes across 41 sources).
+Removing 200,000 orphaned routes from Redis took 1.095 s across 600,000
+single-member commands and 1,200 pipeline round trips.
+
+The updated bulk deletion path:
+
+- Selects deletion IDs directly from `user_proxies` in primary-key order (and
+  uses a set-based `WorkspaceProxyIDsByOverallStatusSQL` query for `Filter=false`
+  status deletes instead of per-row `LATERAL` joins).
+- Binds PostgreSQL `bigint[]` array parameters (`pg.Uint64ArrayLiteral`) instead
+  of 5,000-placeholder `IN` lists, replaces `EXISTS OR EXISTS` table scans in
+  `deleteManagedRoutes` with primary-key `UNION` probes, pre-deletes child
+  `proxy_tag_assignments` and `proxy_checker_plans` in bulk before deleting
+  `user_proxies`, and deletes `user_proxy_filter_indexes` inside the same
+  transaction.
+- Runs disjoint 5,000-route chunks across up to 4 bounded parallel workers on
+  PostgreSQL when more than two chunks are deleted, pre-reserving one
+  `checker_revision` and locking `workspaces FOR KEY SHARE` per chunk with
+  post-wave reconciliation so concurrent `LoadCheckerWorkspace` projections
+  cannot deadlock or miss tombstones.
+- Replaces per-chunk orphan ID lookups plus GORM `SELECT * FROM proxies` with
+  batched raw `(id, hash)` anti-join scans (`loadOrphanProxyHashes`).
+- Rewrites `RefreshWorkspaceScrapeSourceStats` into a set-based CTE over
+  deduplicated candidate routes with `BOOL_OR(pls.alive) FILTER (...)`, and
+  skips `deleted = TRUE` tombstone probes during incremental `LoadCheckerWorkspace`.
+- Batches administrative Redis `RemoveFromQueue` calls into variadic `UNLINK`
+  and per-shard `ZREM` pipelines of 2,000 routes.
+
+| Workload (local PostgreSQL 17 / Redis 7) | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| 70,000 routes full delete (`TestBulkProxyDeletionPostgres`) | 3.855 s | 0.891 s | -76.9% |
+| 200,000 routes full delete (`TestBulkProxyDeletionPostgres`) | 11.000 s | 2.251 s | -79.5% |
+| 200,000 dead of 400,000 routes (`Filter=false`, 200k remaining) | 54.918 s (timeout) | 5.499 s | -90.0% |
+| 200,000 dead of 400,000 routes (`Filter=true`, 200k remaining) | — | 4.665 s | — |
+| 200,000 routes Redis `RemoveFromQueue` (`BenchmarkRemoveFromQueueBulk`) | 1.095 s | 0.267 s | -75.6% |
+
+Reproduce with an isolated PostgreSQL database (and empty disposable Redis DB for the queue benchmark):
 
 ```sh
 MAGLANE_TEST_POSTGRES_DSN='host=127.0.0.1 port=55437 user=checker_test password=checker_test dbname=checker_test sslmode=disable' \
-MAGLANE_TEST_BULK_DELETE_ROUTES=70000 \
-  go test ./internal/database -run '^TestBulkProxyDeletion' -count=1 -v -timeout=10m
+MAGLANE_TEST_BULK_DELETE_ROUTES=200000 \
+  go test ./internal/database -run '^TestBulkProxyDeletionPostgres$' -count=1 -v -timeout=10m
+
+MAGLANE_TEST_POSTGRES_DSN='host=127.0.0.1 port=55437 user=checker_test password=checker_test dbname=checker_test sslmode=disable' \
+MAGLANE_TEST_PARTIAL_DELETE_ROUTES=400000 \
+  go test ./internal/database -run '^TestBulkProxyDeletionPartialByStatusAndReputationPostgres$' -count=1 -v -timeout=10m
+
+MAGLANE_BENCH_REDIS_URL='redis://127.0.0.1:6379/13' \
+  go test ./internal/jobs/queue/proxy -run '^$' -bench '^BenchmarkRemoveFromQueueBulk$' -benchtime=3x -benchmem -v
 ```
 
 ## Shared profile revision

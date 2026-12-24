@@ -3,7 +3,10 @@ package database
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"maglane/internal/api/dto"
@@ -16,12 +19,19 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+const bulkDeleteMaxWorkers = 4
+
 var ErrNoProxiesSelected = errors.New("no proxies selected for deletion")
 
 var ErrWorkspaceCapacityReached = errors.New("workspace active route capacity reached")
 
 func DeleteProxyRelation(workspaceID uint, proxies []int) (totalDeleted int64, orphans []domain.Proxy, err error) {
 	if len(proxies) == 0 {
+		return 0, nil, nil
+	}
+
+	allProxyIDs := normalizePositiveIntProxyIDs(proxies)
+	if len(allProxyIDs) == 0 {
 		return 0, nil, nil
 	}
 
@@ -45,81 +55,312 @@ func DeleteProxyRelation(workspaceID uint, proxies []int) (totalDeleted int64, o
 	}()
 	hasFilterIndex := pg.DB.Migrator().HasTable(&domain.WorkspaceProxyFilterIndex{})
 	chunkSize := pg.DeleteChunkSize
-	if chunkSize > len(proxies) {
-		chunkSize = len(proxies)
-	}
-	if chunkSize <= 0 {
-		chunkSize = len(proxies)
+	if chunkSize <= 0 || chunkSize > len(allProxyIDs) {
+		chunkSize = len(allProxyIDs)
 	}
 
-	orphanSet := make(map[uint64]struct{})
+	chunks := make([][]uint64, 0, (len(allProxyIDs)+chunkSize-1)/chunkSize)
+	for start := 0; start < len(allProxyIDs); start += chunkSize {
+		chunks = append(chunks, allProxyIDs[start:min(start+chunkSize, len(allProxyIDs))])
+	}
 
-	for start := 0; start < len(proxies); start += chunkSize {
-		end := start + chunkSize
-		if end > len(proxies) {
-			end = len(proxies)
-		}
-
-		chunk := proxies[start:end]
-		proxyIDs := make([]uint64, 0, len(chunk))
-		for _, id := range chunk {
-			if id > 0 {
-				proxyIDs = append(proxyIDs, uint64(id))
-			}
-		}
-		var removed int64
-		var changed bool
-		if err := pg.DB.Transaction(func(tx *gorm.DB) error {
-			var deleteErr error
-			removed, changed, deleteErr = deleteManagedRoutes(tx, workspaceID, proxyIDs, "")
-			return deleteErr
-		}); err != nil {
-			return totalDeleted, nil, err
-		}
-		totalDeleted += removed
-		checkerChanged = checkerChanged || changed
-		committedProxyIDs = append(committedProxyIDs, proxyIDs...)
-		if len(proxyIDs) > 0 {
-			if hasFilterIndex {
-				if err := pg.DB.
-					Where("workspace_id = ?", workspaceID).
-					Where("proxy_id IN ?", proxyIDs).
-					Delete(&domain.WorkspaceProxyFilterIndex{}).Error; err != nil {
-					return totalDeleted, nil, err
-				}
-			}
-		}
-
-		orphanIDs, err := collectOrphanProxyIDs(chunk)
+	if workers := bulkDeleteWorkerCount(pg.DB, len(chunks)); workers > 1 {
+		totalDeleted, checkerChanged, committedProxyIDs, err = deleteProxyChunksParallel(pg.DB, workspaceID, chunks, hasFilterIndex, workers)
 		if err != nil {
 			return totalDeleted, nil, err
 		}
-		if len(orphanIDs) == 0 {
-			continue
+	} else {
+		committedCount := 0
+		for _, chunk := range chunks {
+			removed, changed, chunkErr := deleteProxyChunk(pg.DB, workspaceID, chunk, hasFilterIndex, 0)
+			if chunkErr != nil {
+				committedProxyIDs = allProxyIDs[:committedCount]
+				return totalDeleted, nil, chunkErr
+			}
+			totalDeleted += removed
+			checkerChanged = checkerChanged || changed
+			committedCount += len(chunk)
 		}
-
-		for _, id := range orphanIDs {
-			orphanSet[id] = struct{}{}
-		}
-	}
-	if len(orphanSet) == 0 {
-		return totalDeleted, nil, nil
-	}
-
-	uniqueIDs := make([]uint64, 0, len(orphanSet))
-	for id := range orphanSet {
-		uniqueIDs = append(uniqueIDs, id)
+		committedProxyIDs = allProxyIDs[:committedCount]
 	}
 
-	for start := 0; start < len(uniqueIDs); start += pg.DeleteChunkSize {
-		var batch []domain.Proxy
-		if err := pg.DB.Where("id IN ?", uniqueIDs[start:min(start+pg.DeleteChunkSize, len(uniqueIDs))]).Find(&batch).Error; err != nil {
-			return totalDeleted, nil, err
-		}
-		orphans = append(orphans, batch...)
+	orphans, err = loadOrphanProxyHashes(pg.DB, allProxyIDs)
+	if err != nil {
+		return totalDeleted, nil, err
 	}
 
 	return totalDeleted, orphans, nil
+}
+
+func deleteProxyChunk(db *gorm.DB, workspaceID uint, chunk []uint64, hasFilterIndex bool, sharedRevision uint64) (int64, bool, error) {
+	var removed int64
+	var changed bool
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var deleteErr error
+		removed, changed, deleteErr = deleteManagedRoutesWithRevision(tx, workspaceID, chunk, "", sharedRevision)
+		if deleteErr != nil {
+			return deleteErr
+		}
+		if hasFilterIndex {
+			if err := deleteWorkspaceProxyFilterIndexes(tx, workspaceID, chunk); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return removed, changed, err
+}
+
+func bulkDeleteWorkerCount(db *gorm.DB, numChunks int) int {
+	if !pg.IsPostgresDialect(db) || numChunks <= 2 {
+		return 1
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		return 1
+	}
+	workers := bulkDeleteMaxWorkers
+	if maxOpen := sqlDB.Stats().MaxOpenConnections; maxOpen > 0 {
+		workers = min(workers, max(1, maxOpen/4))
+	}
+	return min(workers, numChunks)
+}
+
+func deleteProxyChunksParallel(db *gorm.DB, workspaceID uint, chunks [][]uint64, hasFilterIndex bool, workers int) (int64, bool, []uint64, error) {
+	minID := chunks[0][0]
+	lastChunk := chunks[len(chunks)-1]
+	maxID := lastChunk[len(lastChunk)-1]
+	sharedRevision, wasDirty, err := reserveBulkDeleteCheckerRevision(db, workspaceID, minID, maxID)
+	if err != nil {
+		return 0, false, nil, err
+	}
+
+	type chunkResult struct {
+		removed   int64
+		changed   bool
+		committed bool
+		err       error
+	}
+	results := make([]chunkResult, len(chunks))
+	var nextChunk atomic.Int64
+	var stop atomic.Bool
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				if stop.Load() {
+					return
+				}
+				idx := int(nextChunk.Add(1) - 1)
+				if idx >= len(chunks) {
+					return
+				}
+				removed, changed, chunkErr := deleteProxyChunk(db, workspaceID, chunks[idx], hasFilterIndex, sharedRevision)
+				if chunkErr != nil {
+					results[idx].err = chunkErr
+					stop.Store(true)
+					return
+				}
+				results[idx] = chunkResult{removed: removed, changed: changed, committed: true}
+			}
+		}()
+	}
+	wg.Wait()
+
+	var totalDeleted int64
+	var checkerChanged bool
+	var firstErr error
+	committedCap := 0
+	for i, res := range results {
+		if res.err != nil && firstErr == nil {
+			firstErr = res.err
+		}
+		if res.committed {
+			totalDeleted += res.removed
+			checkerChanged = checkerChanged || res.changed
+			committedCap += len(chunks[i])
+		}
+	}
+	committedIDs := make([]uint64, 0, committedCap)
+	for i, res := range results {
+		if res.committed {
+			committedIDs = append(committedIDs, chunks[i]...)
+		}
+	}
+
+	if sharedRevision > 0 {
+		reconcileErr := reconcileBulkDeleteCheckerRevision(db, workspaceID, sharedRevision, wasDirty, checkerChanged, committedIDs)
+		if firstErr == nil {
+			firstErr = reconcileErr
+		} else if reconcileErr != nil {
+			firstErr = errors.Join(firstErr, reconcileErr)
+		}
+	}
+
+	return totalDeleted, checkerChanged, committedIDs, firstErr
+}
+
+func reserveBulkDeleteCheckerRevision(db *gorm.DB, workspaceID uint, minID, maxID uint64) (uint64, bool, error) {
+	var hasState bool
+	if err := db.Raw(`SELECT EXISTS (
+SELECT 1 FROM proxy_checker_plans WHERE workspace_id = ? AND proxy_id >= ? AND proxy_id <= ?
+) OR EXISTS (
+SELECT 1 FROM checker_proxy_changes WHERE workspace_id = ? AND proxy_id >= ? AND proxy_id <= ?
+)`, workspaceID, minID, maxID, workspaceID, minID, maxID).Scan(&hasState).Error; err != nil {
+		return 0, false, err
+	}
+	if !hasState {
+		return 0, false, nil
+	}
+	var reserved uint64
+	var wasDirty bool
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var ws domain.Workspace
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "checker_revision", "checker_dirty").First(&ws, workspaceID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		wasDirty = ws.CheckerDirty
+		reserved = ws.CheckerRevision + 1
+		return tx.Model(&domain.Workspace{}).Where("id = ?", workspaceID).UpdateColumns(map[string]any{
+			"checker_revision": reserved,
+			"checker_dirty":    true,
+		}).Error
+	})
+	return reserved, wasDirty, err
+}
+
+func reconcileBulkDeleteCheckerRevision(db *gorm.DB, workspaceID uint, sharedRevision uint64, wasDirty, checkerChanged bool, committedIDs []uint64) error {
+	if !checkerChanged {
+		if !wasDirty {
+			return db.Model(&domain.Workspace{}).
+				Where("id = ? AND checker_revision = ?", workspaceID, sharedRevision).
+				UpdateColumn("checker_dirty", false).Error
+		}
+		return nil
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		var ws domain.Workspace
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id", "checker_revision", "checker_dirty", "checker_projected_revision").
+			First(&ws, workspaceID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if ws.CheckerDirty && ws.CheckerRevision == sharedRevision && ws.CheckerProjectedRevision < sharedRevision {
+			return nil
+		}
+		finalRevision := ws.CheckerRevision + 1
+		if err := tx.Model(&domain.Workspace{}).Where("id = ?", workspaceID).UpdateColumns(map[string]any{
+			"checker_revision": finalRevision,
+			"checker_dirty":    true,
+		}).Error; err != nil {
+			return err
+		}
+		const batchSize = 25000
+		for start := 0; start < len(committedIDs); start += batchSize {
+			chunk := committedIDs[start:min(start+batchSize, len(committedIDs))]
+			if err := tx.Exec(
+				`UPDATE checker_proxy_changes SET revision = ?, updated_at = CURRENT_TIMESTAMP WHERE workspace_id = ? AND proxy_id = ANY(CAST(? AS bigint[])) AND deleted = TRUE`,
+				finalRevision, workspaceID, pg.Uint64ArrayLiteral(chunk),
+			).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func normalizePositiveIntProxyIDs(proxies []int) []uint64 {
+	ids := make([]uint64, 0, len(proxies))
+	for _, id := range proxies {
+		if id > 0 {
+			ids = append(ids, uint64(id))
+		}
+	}
+	if len(ids) <= 1 {
+		return ids
+	}
+	if !slices.IsSorted(ids) {
+		slices.Sort(ids)
+	}
+	return slices.Compact(ids)
+}
+
+func deleteWorkspaceProxyFilterIndexes(tx *gorm.DB, workspaceID uint, proxyIDs []uint64) error {
+	if len(proxyIDs) == 0 {
+		return nil
+	}
+	if pg.IsPostgresDialect(tx) {
+		return tx.Exec(
+			`DELETE FROM user_proxy_filter_indexes WHERE workspace_id = ? AND proxy_id = ANY(CAST(? AS bigint[]))`,
+			workspaceID, pg.Uint64ArrayLiteral(proxyIDs),
+		).Error
+	}
+	return tx.
+		Where("workspace_id = ?", workspaceID).
+		Where("proxy_id IN ?", proxyIDs).
+		Delete(&domain.WorkspaceProxyFilterIndex{}).Error
+}
+
+func loadOrphanProxyHashes(db *gorm.DB, proxyIDs []uint64) ([]domain.Proxy, error) {
+	if len(proxyIDs) == 0 {
+		return nil, nil
+	}
+	isPostgres := pg.IsPostgresDialect(db)
+	batchSize := pg.DeleteChunkSize
+	if isPostgres {
+		batchSize = 25000
+	}
+	if batchSize <= 0 {
+		batchSize = len(proxyIDs)
+	}
+
+	var orphans []domain.Proxy
+	for start := 0; start < len(proxyIDs); start += batchSize {
+		chunk := proxyIDs[start:min(start+batchSize, len(proxyIDs))]
+		var (
+			query string
+			arg   any
+		)
+		if isPostgres {
+			query = `SELECT p.id, p.hash FROM proxies p
+WHERE p.id = ANY(CAST(? AS bigint[]))
+  AND NOT EXISTS (SELECT 1 FROM user_proxies up WHERE up.proxy_id = p.id)`
+			arg = pg.Uint64ArrayLiteral(chunk)
+		} else {
+			query = `SELECT p.id, p.hash FROM proxies p
+WHERE p.id IN ?
+  AND NOT EXISTS (SELECT 1 FROM user_proxies up WHERE up.proxy_id = p.id)`
+			arg = chunk
+		}
+		rows, err := db.Raw(query, arg).Rows()
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var proxy domain.Proxy
+			if err := rows.Scan(&proxy.ID, &proxy.Hash); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			orphans = append(orphans, proxy)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return orphans, nil
 }
 
 func PauseManagedProxy(workspaceID uint, proxyID uint64, reason string) (bool, []domain.Proxy, error) {
