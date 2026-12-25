@@ -1,9 +1,8 @@
 # Maglane Backend
 
-The Go backend for [Maglane](https://maglane.io/), a self-hosted proxy manager
-that collects, checks, and rotates proxies. It provides the REST and GraphQL
-APIs, background jobs, proxy checking, scraping, reputation calculation, and
-rotating proxy listeners.
+The Go backend for [Maglane](https://maglane.io/), a self-hosted proxy scraper,
+checker and rotator. It provides the REST and GraphQL APIs, background jobs,
+proxy checking, scraping, reputation calculation, and rotating proxy listeners.
 
 Installation, the local demo, issues, and discussions are in the main
 repository, [maglane-io/maglane](https://github.com/maglane-io/maglane).
