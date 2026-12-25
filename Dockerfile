@@ -1,6 +1,6 @@
 ###############  Stage 1 – Go build  ###############
 # Run the compiler natively and cross-compile for the target architecture.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS backend-build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS backend-build
 
 ARG BUILD_VERSION=dev
 ARG BUILD_TIME=unknown

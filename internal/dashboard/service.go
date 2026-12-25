@@ -179,6 +179,26 @@ func (v View) AliveCount() *int64 {
 	return &v.health.AliveCount
 }
 
+// StatusBreakdown counts the active routes by their latest result; nil
+// before any health is built.
+func (v View) StatusBreakdown() *dto.DashboardStatusBreakdown {
+	if v.health == nil {
+		return nil
+	}
+	s := v.health.Status
+	return &dto.DashboardStatusBreakdown{Alive: s.Alive, Dead: s.Dead, Unchecked: s.Unchecked}
+}
+
+// AliveByProtocol counts the alive active routes per protocol; nil before any
+// health is built.
+func (v View) AliveByProtocol() *dto.DashboardProtocolBreakdown {
+	if v.health == nil {
+		return nil
+	}
+	p := v.health.AliveByProtocol
+	return &dto.DashboardProtocolBreakdown{HTTP: p.HTTP, HTTPS: p.HTTPS, SOCKS4: p.SOCKS4, SOCKS5: p.SOCKS5}
+}
+
 // JudgeValidProxies counts alive routes per judge and anonymity level; nil
 // before any health is built.
 func (v View) JudgeValidProxies() []dto.DashboardJudgeCount {

@@ -14,6 +14,7 @@ import (
 
 	"maglane/internal/domain"
 	"maglane/internal/evidence"
+	testdb "maglane/internal/testkit/db"
 
 	"gorm.io/gorm"
 )
@@ -188,11 +189,13 @@ WHERE c.conrelid IN ('user_proxies'::regclass,'proxy_latest_statistics'::regclas
 SELECT w.id,k.key,'tcp',n,1,NOT k.current OR n%%8=0,n,37,CURRENT_TIMESTAMP
 FROM workspaces w CROSS JOIN generate_series(1,%d) n
 CROSS JOIN LATERAL (VALUES (w.checker_http_key,TRUE),('obsolete',FALSE)) k(key,current) WHERE n%%4=0`, routes),
-		`ANALYZE`,
 	} {
 		if err := db.Exec(statement).Error; err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := testdb.AnalyzeSchema(db); err != nil {
+		t.Fatal(err)
 	}
 	for _, key := range foreignKeys {
 		if err := db.Exec("ALTER TABLE " + key.TableName + " ADD CONSTRAINT " + quote(key.ConstraintName) + " " + key.Definition + " NOT VALID").Error; err != nil {

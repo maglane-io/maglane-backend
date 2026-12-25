@@ -125,6 +125,96 @@ func refreshWorkspaceUsageActiveRoutes(tx *gorm.DB, workspaceID uint) error {
 	return UpdateWorkspaceUsageActiveRoutes(tx, workspaceID, uint64(active))
 }
 
+// decrementWorkspaceUsageActiveRoutesBatch subtracts exact active-route deltas
+// from existing monthly usage rows in ascending workspace_id order without
+// counting the entire workspace inventory. Any workspace without a row for the
+// current month yet falls back to refreshWorkspaceUsageActiveRoutes.
+func decrementWorkspaceUsageActiveRoutesBatch(tx *gorm.DB, deltas map[uint]uint64, hasUsageTable bool) error {
+	if tx == nil || len(deltas) == 0 || !hasUsageTable {
+		return nil
+	}
+	wsIDs := make([]uint, 0, len(deltas))
+	for wsID, delta := range deltas {
+		if wsID > 0 && delta > 0 {
+			wsIDs = append(wsIDs, wsID)
+		}
+	}
+	if len(wsIDs) == 0 {
+		return nil
+	}
+	sort.Slice(wsIDs, func(i, j int) bool { return wsIDs[i] < wsIDs[j] })
+	for _, wsID := range wsIDs {
+		invalidatePlanDeltas(wsID)
+	}
+
+	periodStart, _ := workspaceUsageMonth(time.Now().UTC())
+	if !pg.IsPostgresDialect(tx) {
+		for _, wsID := range wsIDs {
+			delta := deltas[wsID]
+			res := tx.Model(&domain.WorkspaceUsagePeriod{}).
+				Where("workspace_id = ? AND period_start = ?", wsID, periodStart).
+				UpdateColumns(map[string]any{
+					"active_routes": gorm.Expr("CASE WHEN active_routes > ? THEN active_routes - ? ELSE 0 END", delta, delta),
+					"updated_at":    gorm.Expr("CURRENT_TIMESTAMP"),
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				if err := refreshWorkspaceUsageActiveRoutes(tx, wsID); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+
+	deltaValues := make([]uint64, len(wsIDs))
+	for i, wsID := range wsIDs {
+		deltaValues[i] = deltas[wsID]
+	}
+	var updated []uint
+	if err := tx.Raw(`
+WITH deltas(workspace_id, delta) AS MATERIALIZED (
+	SELECT workspace_id, delta
+	FROM unnest(CAST(? AS bigint[]), CAST(? AS bigint[])) AS t(workspace_id, delta)
+),
+locked AS MATERIALIZED (
+	SELECT wup.workspace_id, deltas.delta
+	FROM deltas
+	JOIN workspace_usage_periods wup
+	  ON wup.workspace_id = deltas.workspace_id
+	 AND wup.period_start = ?
+	ORDER BY wup.workspace_id
+	FOR UPDATE OF wup
+)
+UPDATE workspace_usage_periods wup
+SET active_routes = CASE WHEN wup.active_routes > locked.delta THEN wup.active_routes - locked.delta ELSE 0 END,
+    updated_at = CURRENT_TIMESTAMP
+FROM locked
+WHERE wup.workspace_id = locked.workspace_id
+  AND wup.period_start = ?
+RETURNING wup.workspace_id
+`, pg.UintArrayLiteral(wsIDs), pg.Uint64ArrayLiteral(deltaValues), periodStart, periodStart).Scan(&updated).Error; err != nil {
+		return err
+	}
+	if len(updated) == len(wsIDs) {
+		return nil
+	}
+	updatedSet := make(map[uint]struct{}, len(updated))
+	for _, wsID := range updated {
+		updatedSet[wsID] = struct{}{}
+	}
+	for _, wsID := range wsIDs {
+		if _, ok := updatedSet[wsID]; !ok {
+			if err := refreshWorkspaceUsageActiveRoutes(tx, wsID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 type WorkspaceManagedTrafficSample struct {
 	WorkspaceID uint
 	Requests    uint64

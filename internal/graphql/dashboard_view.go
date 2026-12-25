@@ -78,6 +78,25 @@ func newDashboardViewType(reputationType, countryType, judgeType, recentType, fa
 			"label":   &gql.Field{Type: gql.NewNonNull(gql.String)},
 		},
 	})
+	statusBreakdownType := gql.NewObject(gql.ObjectConfig{
+		Name:        "DashboardStatusBreakdown",
+		Description: "Active routes by their latest result. Every active route is in exactly one count.",
+		Fields: gql.Fields{
+			"alive":     &gql.Field{Type: gql.NewNonNull(gql.Float)},
+			"dead":      &gql.Field{Type: gql.NewNonNull(gql.Float), Description: "Checked, and no protocol passed."},
+			"unchecked": &gql.Field{Type: gql.NewNonNull(gql.Float), Description: "No result under the checker settings yet."},
+		},
+	})
+	protocolBreakdownType := gql.NewObject(gql.ObjectConfig{
+		Name:        "DashboardProtocolBreakdown",
+		Description: "Alive active routes per protocol. A route alive on several protocols is in each of their counts.",
+		Fields: gql.Fields{
+			"http":   &gql.Field{Type: gql.NewNonNull(gql.Float)},
+			"https":  &gql.Field{Type: gql.NewNonNull(gql.Float)},
+			"socks4": &gql.Field{Type: gql.NewNonNull(gql.Float)},
+			"socks5": &gql.Field{Type: gql.NewNonNull(gql.Float)},
+		},
+	})
 	infoType := gql.NewObject(gql.ObjectConfig{
 		Name:        "DashboardViewInfo",
 		Description: "Dashboard figures. The two check figures are read live from the usage meter on every view; every other field comes from the snapshot and is null while the snapshot has no valid value for it.",
@@ -179,14 +198,14 @@ func newDashboardViewType(reputationType, countryType, judgeType, recentType, fa
 			},
 			"healthOutdated": &gql.Field{
 				Type:        gql.NewNonNull(gql.Boolean),
-				Description: "aliveCount, judgeValidProxies, recentProxyChecks and fastestAliveProxies are the previous result, computed under earlier checker settings, because results under the current settings are not built yet.",
+				Description: "aliveCount, statusBreakdown, aliveByProtocol, judgeValidProxies, recentProxyChecks and fastestAliveProxies are the previous result, computed under earlier checker settings, because results under the current settings are not built yet.",
 				Resolve: func(p gql.ResolveParams) (interface{}, error) {
 					return p.Source.(dashboard.View).HealthOutdated, nil
 				},
 			},
 			"healthCollectedAt": &gql.Field{
 				Type:        gql.DateTime,
-				Description: "When the build that computed aliveCount, judgeValidProxies, recentProxyChecks and fastestAliveProxies started. Earlier than collectedAt while healthOutdated.",
+				Description: "When the build that computed aliveCount, statusBreakdown, aliveByProtocol, judgeValidProxies, recentProxyChecks and fastestAliveProxies started. Earlier than collectedAt while healthOutdated.",
 				Resolve: func(p gql.ResolveParams) (interface{}, error) {
 					return optionalTime(p.Source.(dashboard.View).HealthCollectedAt), nil
 				},
@@ -248,6 +267,28 @@ func newDashboardViewType(reputationType, countryType, judgeType, recentType, fa
 				Description: "Alive routes under the current checker settings, or under earlier ones while healthOutdated; null before any health is built.",
 				Resolve: func(p gql.ResolveParams) (interface{}, error) {
 					return optionalFloat(p.Source.(dashboard.View).AliveCount()), nil
+				},
+			},
+			"statusBreakdown": &gql.Field{
+				Type:        statusBreakdownType,
+				Description: "Active routes that are alive, dead or not checked yet, as the proxy list filters them. Outdated while healthOutdated; null before any health is built.",
+				Resolve: func(p gql.ResolveParams) (interface{}, error) {
+					status := p.Source.(dashboard.View).StatusBreakdown()
+					if status == nil {
+						return nil, nil
+					}
+					return map[string]interface{}{"alive": float64(status.Alive), "dead": float64(status.Dead), "unchecked": float64(status.Unchecked)}, nil
+				},
+			},
+			"aliveByProtocol": &gql.Field{
+				Type:        protocolBreakdownType,
+				Description: "Alive active routes per protocol, as the proxy list filters them. Outdated while healthOutdated; null before any health is built.",
+				Resolve: func(p gql.ResolveParams) (interface{}, error) {
+					protocols := p.Source.(dashboard.View).AliveByProtocol()
+					if protocols == nil {
+						return nil, nil
+					}
+					return map[string]interface{}{"http": float64(protocols.HTTP), "https": float64(protocols.HTTPS), "socks4": float64(protocols.SOCKS4), "socks5": float64(protocols.SOCKS5)}, nil
 				},
 			},
 			"proxyCount": &gql.Field{

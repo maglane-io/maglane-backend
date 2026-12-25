@@ -102,3 +102,77 @@ func CurrentOverallStatusJoin(tx *gorm.DB, kind, workspaceExpr, proxyExpr string
 	}
 	return kind + " JOIN (" + CurrentOverallStatusesSQL + ") pos ON pos.proxy_id = " + proxyExpr + " AND pos.workspace_id = " + workspaceExpr
 }
+
+// CurrentOverallHealthForCandidatesSQL computes current overall_alive for
+// deduplicated (workspace_id, proxy_id) candidates. Joining directly against
+// the primary-keyed workspaces table and placing the config_key predicate
+// inside BOOL_OR(...) FILTER preserves accurate cardinality estimates so
+// downstream joins choose hash/merge joins rather than Cartesian nested loops,
+// while turning obsolete-only rows into NULL (unknown).
+func CurrentOverallHealthForCandidatesSQL(candidatesCTE string) string {
+	return `SELECT c.workspace_id, c.proxy_id, pos.overall_alive
+FROM ` + candidatesCTE + ` c
+JOIN workspaces w ON w.id = c.workspace_id AND w.checker_generation = 0
+JOIN proxy_overall_statuses pos ON pos.proxy_id = c.proxy_id
+UNION ALL
+SELECT
+	c.workspace_id,
+	c.proxy_id,
+	BOOL_OR(pls.alive) FILTER (
+		WHERE pls.config_key <> ''
+		  AND pls.config_key = COALESCE(cp.config_key,
+			CASE pls.protocol_id
+				WHEN 1 THEN w.checker_http_key
+				WHEN 2 THEN w.checker_https_key
+				WHEN 3 THEN w.checker_socks4_key
+				WHEN 4 THEN w.checker_socks5_key
+				ELSE ''
+			END)
+	) AS overall_alive
+FROM ` + candidatesCTE + ` c
+JOIN workspaces w ON w.id = c.workspace_id AND w.checker_generation > 0
+JOIN proxy_latest_statistics pls
+	ON pls.workspace_id = c.workspace_id AND pls.proxy_id = c.proxy_id
+LEFT JOIN proxy_checker_plans cp
+	ON cp.workspace_id = c.workspace_id AND cp.proxy_id = c.proxy_id AND cp.protocol_id = pls.protocol_id
+GROUP BY c.workspace_id, c.proxy_id`
+}
+
+// WorkspaceProxyIDsByOverallStatusSQL selects proxy IDs from scopeSQL (which
+// must yield proxy_id for workspaceID) whose current overall health matches the
+// boolean alive parameter, skipping dirty workspaces.
+// Placeholders: workspaceID, <scopeArgs...>, isAlive, isAlive.
+func WorkspaceProxyIDsByOverallStatusSQL(scopeSQL string) string {
+	return `WITH ws AS MATERIALIZED (
+	SELECT id, checker_generation, checker_http_key, checker_https_key, checker_socks4_key, checker_socks5_key
+	FROM workspaces
+	WHERE id = ? AND NOT checker_dirty
+),
+scoped AS MATERIALIZED (
+	` + scopeSQL + `
+)
+SELECT s.proxy_id
+FROM ws w
+JOIN scoped s ON TRUE
+JOIN proxy_overall_statuses pos ON pos.proxy_id = s.proxy_id
+WHERE w.checker_generation = 0 AND pos.overall_alive = ?
+UNION ALL
+SELECT s.proxy_id
+FROM ws w
+JOIN scoped s ON TRUE
+JOIN proxy_latest_statistics pls ON pls.workspace_id = w.id AND pls.proxy_id = s.proxy_id
+LEFT JOIN proxy_checker_plans cp ON cp.workspace_id = w.id AND cp.proxy_id = s.proxy_id AND cp.protocol_id = pls.protocol_id
+WHERE w.checker_generation > 0
+  AND pls.config_key <> ''
+  AND pls.config_key = COALESCE(cp.config_key,
+	CASE pls.protocol_id
+		WHEN 1 THEN w.checker_http_key
+		WHEN 2 THEN w.checker_https_key
+		WHEN 3 THEN w.checker_socks4_key
+		WHEN 4 THEN w.checker_socks5_key
+		ELSE ''
+	END)
+GROUP BY s.proxy_id
+HAVING BOOL_OR(pls.alive) = ?
+ORDER BY proxy_id`
+}

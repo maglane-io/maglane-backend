@@ -112,12 +112,14 @@ VALUES (?,'override-quic','quic',1,2,TRUE,2,7,'2026-10-03'),(?,?,'tcp',1,2,FALSE
 		{`UPDATE workspaces SET checker_dirty=TRUE WHERE id=?`, []any{workspaces[0].ID}},
 		{`INSERT INTO user_proxy_filter_indexes (workspace_id,proxy_id,host,port,updated_at)
 VALUES (?,?,'unchanged.example',8080,'2000-01-01')`, []any{workspaces[0].ID, routes}},
-		{`ANALYZE`, nil},
 	}
 	for _, statement := range statements {
 		if err := db.Exec(statement.sql, statement.args...).Error; err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := testdb.AnalyzeSchema(db); err != nil {
+		t.Fatal(err)
 	}
 	for _, key := range foreignKeys {
 		if err := db.Exec("ALTER TABLE " + key.TableName + " ADD CONSTRAINT " + quote(key.ConstraintName) + " " + key.Definition + " NOT VALID").Error; err != nil {

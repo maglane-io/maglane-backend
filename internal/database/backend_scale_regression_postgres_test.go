@@ -88,7 +88,7 @@ func TestRotatorCountLargePoolPostgres(t *testing.T) {
 	if err := db.Exec(`INSERT INTO proxy_latest_statistics (workspace_id,config_key,proxy_id,protocol_id,alive,statistic_id,response_time,checked_at) SELECT 0,'',n,1,TRUE,n,50,CURRENT_TIMESTAMP FROM generate_series(1,?) n`, routes).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec("ANALYZE").Error; err != nil {
+	if err := testdb.AnalyzeSchema(db); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Model(&a).Update("http_protocol", true).Error; err != nil {
@@ -134,7 +134,7 @@ func TestRotatorUptimeScopesHistoryPostgres(t *testing.T) {
 	if err := db.Exec(`INSERT INTO proxy_statistics (alive,attempt,response_time,transport_protocol,check_timeout,check_retries,check_evidence,protocol_id,proxy_id,judge_id,created_at) SELECT TRUE,0,50,'tcp',1000,0,jsonb_build_array(jsonb_build_object('workspace_id',?::bigint,'config_key','unrelated','alive',true)),1,2,?,CURRENT_TIMESTAMP FROM generate_series(1,200000) n`, b.ID, j.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec("ANALYZE").Error; err != nil {
+	if err := testdb.AnalyzeSchema(db); err != nil {
 		t.Fatal(err)
 	}
 	threshold := float64(80)

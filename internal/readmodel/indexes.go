@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -45,6 +44,12 @@ var (
 type sourceStatsKey struct {
 	WorkspaceID  uint
 	ScrapeSiteID uint64
+}
+
+// WorkspaceProxyPair identifies one workspace's management of one route.
+type WorkspaceProxyPair struct {
+	WorkspaceID uint
+	ProxyID     uint64
 }
 
 func EnsureReadModelBackfill(db *gorm.DB) error {
@@ -433,6 +438,157 @@ func RefreshWorkspaceProxyFilterIndexesForWorkspaceProxyIDs(tx *gorm.DB, workspa
 	return nil
 }
 
+// MarkWorkspaceProxyFilterIndexesPaused updates existing proxy filter index rows
+// to paused in primary-key order without rejoining evidence or metadata. Any
+// pairs without an index row yet fall back to the full projection query.
+// Callers must verify that user_proxy_filter_indexes exists before calling.
+func MarkWorkspaceProxyFilterIndexesPaused(tx *gorm.DB, pairs []WorkspaceProxyPair, pauseReason string) error {
+	if tx == nil || len(pairs) == 0 {
+		return nil
+	}
+	if !pg.IsPostgresDialect(tx) {
+		byWorkspace := groupWorkspaceProxyPairs(pairs)
+		for _, wsID := range sortedWorkspaceIDs(byWorkspace) {
+			ids := byWorkspace[wsID]
+			for start := 0; start < len(ids); start += pg.DeleteChunkSize {
+				chunk := ids[start:min(start+pg.DeleteChunkSize, len(ids))]
+				if err := tx.Model(&domain.WorkspaceProxyFilterIndex{}).
+					Where("workspace_id = ? AND proxy_id IN ?", wsID, chunk).
+					Updates(map[string]any{
+						"state":        domain.ManagedProxyStatePaused,
+						"pause_reason": pauseReason,
+					}).Error; err != nil {
+					return fmt.Errorf("read model: mark paused proxy filter index: %w", err)
+				}
+			}
+		}
+		return nil
+	}
+
+	for start := 0; start < len(pairs); start += pg.DeleteChunkSize {
+		chunk := pairs[start:min(start+pg.DeleteChunkSize, len(pairs))]
+		wsIDs, proxyIDs := splitWorkspaceProxyPairs(chunk)
+		var updated []WorkspaceProxyPair
+		if err := tx.Raw(`
+WITH req(workspace_id, proxy_id) AS MATERIALIZED (
+	SELECT workspace_id, proxy_id
+	FROM unnest(CAST(? AS bigint[]), CAST(? AS bigint[])) AS t(workspace_id, proxy_id)
+),
+locked AS MATERIALIZED (
+	SELECT idx.workspace_id, idx.proxy_id
+	FROM req
+	JOIN user_proxy_filter_indexes idx
+	  ON idx.workspace_id = req.workspace_id
+	 AND idx.proxy_id = req.proxy_id
+	ORDER BY idx.workspace_id, idx.proxy_id
+	FOR UPDATE OF idx
+)
+UPDATE user_proxy_filter_indexes idx
+SET state = ?, pause_reason = ?, updated_at = CURRENT_TIMESTAMP
+FROM locked
+WHERE idx.workspace_id = locked.workspace_id
+  AND idx.proxy_id = locked.proxy_id
+RETURNING idx.workspace_id, idx.proxy_id
+`, pg.UintArrayLiteral(wsIDs), pg.Uint64ArrayLiteral(proxyIDs), domain.ManagedProxyStatePaused, pauseReason).Scan(&updated).Error; err != nil {
+			return fmt.Errorf("read model: mark paused proxy filter index: %w", err)
+		}
+		if len(updated) == len(chunk) {
+			continue
+		}
+		updatedSet := make(map[WorkspaceProxyPair]struct{}, len(updated))
+		for _, pair := range updated {
+			updatedSet[pair] = struct{}{}
+		}
+		missing := make([]readModelProjectionPair, 0, len(chunk)-len(updated))
+		for _, pair := range chunk {
+			if _, ok := updatedSet[pair]; !ok {
+				missing = append(missing, readModelProjectionPair{WorkspaceID: pair.WorkspaceID, ProxyID: pair.ProxyID})
+			}
+		}
+		if err := refreshWorkspaceProxyFilterPairs(tx, missing); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DeleteWorkspaceProxyFilterIndexPairs removes proxy filter index rows for the
+// given pairs in primary-key order. Callers must verify that
+// user_proxy_filter_indexes exists before calling.
+func DeleteWorkspaceProxyFilterIndexPairs(tx *gorm.DB, pairs []WorkspaceProxyPair) error {
+	if tx == nil || len(pairs) == 0 {
+		return nil
+	}
+	if !pg.IsPostgresDialect(tx) {
+		byWorkspace := groupWorkspaceProxyPairs(pairs)
+		for _, wsID := range sortedWorkspaceIDs(byWorkspace) {
+			ids := byWorkspace[wsID]
+			for start := 0; start < len(ids); start += pg.DeleteChunkSize {
+				chunk := ids[start:min(start+pg.DeleteChunkSize, len(ids))]
+				if err := tx.Where("workspace_id = ? AND proxy_id IN ?", wsID, chunk).
+					Delete(&domain.WorkspaceProxyFilterIndex{}).Error; err != nil {
+					return fmt.Errorf("read model: delete proxy filter index pairs: %w", err)
+				}
+			}
+		}
+		return nil
+	}
+
+	for start := 0; start < len(pairs); start += pg.DeleteChunkSize {
+		chunk := pairs[start:min(start+pg.DeleteChunkSize, len(pairs))]
+		wsIDs, proxyIDs := splitWorkspaceProxyPairs(chunk)
+		if err := tx.Exec(`
+WITH req(workspace_id, proxy_id) AS MATERIALIZED (
+	SELECT workspace_id, proxy_id
+	FROM unnest(CAST(? AS bigint[]), CAST(? AS bigint[])) AS t(workspace_id, proxy_id)
+),
+locked AS MATERIALIZED (
+	SELECT idx.workspace_id, idx.proxy_id
+	FROM req
+	JOIN user_proxy_filter_indexes idx
+	  ON idx.workspace_id = req.workspace_id
+	 AND idx.proxy_id = req.proxy_id
+	ORDER BY idx.workspace_id, idx.proxy_id
+	FOR UPDATE OF idx
+)
+DELETE FROM user_proxy_filter_indexes idx
+USING locked
+WHERE idx.workspace_id = locked.workspace_id
+  AND idx.proxy_id = locked.proxy_id
+`, pg.UintArrayLiteral(wsIDs), pg.Uint64ArrayLiteral(proxyIDs)).Error; err != nil {
+			return fmt.Errorf("read model: delete proxy filter index pairs: %w", err)
+		}
+	}
+	return nil
+}
+
+func splitWorkspaceProxyPairs(pairs []WorkspaceProxyPair) ([]uint, []uint64) {
+	wsIDs := make([]uint, len(pairs))
+	proxyIDs := make([]uint64, len(pairs))
+	for i, pair := range pairs {
+		wsIDs[i] = pair.WorkspaceID
+		proxyIDs[i] = pair.ProxyID
+	}
+	return wsIDs, proxyIDs
+}
+
+func groupWorkspaceProxyPairs(pairs []WorkspaceProxyPair) map[uint][]uint64 {
+	byWorkspace := make(map[uint][]uint64)
+	for _, pair := range pairs {
+		byWorkspace[pair.WorkspaceID] = append(byWorkspace[pair.WorkspaceID], pair.ProxyID)
+	}
+	return byWorkspace
+}
+
+func sortedWorkspaceIDs(byWorkspace map[uint][]uint64) []uint {
+	ids := make([]uint, 0, len(byWorkspace))
+	for wsID := range byWorkspace {
+		ids = append(ids, wsID)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
+}
+
 func RefreshWorkspaceProxyFilterIndexes(tx *gorm.DB, where string, args ...interface{}) error {
 	if tx == nil || !tx.Migrator().HasTable(&domain.WorkspaceProxyFilterIndex{}) {
 		return nil
@@ -775,6 +931,78 @@ func flushDirtySourceStats(ctx context.Context) bool {
 	return true
 }
 
+// QueueWorkspaceScrapeSourceStatsForWorkspaceProxyPairs finds subscribed scrape
+// sources for the given workspace/route pairs and enqueues them for coalesced
+// asynchronous refresh. It does not join user_proxies, so it works after
+// managed proxies have been deleted without running synchronous source
+// aggregations on the checker path.
+func QueueWorkspaceScrapeSourceStatsForWorkspaceProxyPairs(db *gorm.DB, pairs []WorkspaceProxyPair) error {
+	if db == nil || len(pairs) == 0 {
+		return nil
+	}
+
+	if pg.IsPostgresDialect(db) {
+		const siteLookupBatchSize = 50000
+		for start := 0; start < len(pairs); start += siteLookupBatchSize {
+			chunk := pairs[start:min(start+siteLookupBatchSize, len(pairs))]
+			wsIDs, proxyIDs := splitWorkspaceProxyPairs(chunk)
+			var dirty []sourceStatsKey
+			if err := db.Raw(`
+WITH req(workspace_id, proxy_id) AS (
+	SELECT workspace_id, proxy_id
+	FROM unnest(CAST(? AS bigint[]), CAST(? AS bigint[])) AS t(workspace_id, proxy_id)
+)
+SELECT DISTINCT req.workspace_id, pss.scrape_site_id
+FROM req
+JOIN proxy_scrape_site pss ON pss.proxy_id = req.proxy_id
+JOIN user_scrape_site uss
+  ON uss.workspace_id = req.workspace_id
+ AND uss.scrape_site_id = pss.scrape_site_id
+`, pg.UintArrayLiteral(wsIDs), pg.Uint64ArrayLiteral(proxyIDs)).Scan(&dirty).Error; err != nil {
+				return fmt.Errorf("read model: queue scrape-source stats for pairs: %w", err)
+			}
+			if len(dirty) > 0 {
+				sourceStatsDirtyMu.Lock()
+				for _, pair := range dirty {
+					sourceStatsDirty[pair] = struct{}{}
+				}
+				sourceStatsDirtyMu.Unlock()
+			}
+		}
+		return nil
+	}
+
+	if !db.Migrator().HasTable(&domain.WorkspaceScrapeSourceStat{}) ||
+		!db.Migrator().HasTable(&domain.ProxyScrapeSite{}) ||
+		!db.Migrator().HasTable(&domain.WorkspaceScrapeSite{}) {
+		return nil
+	}
+
+	byWorkspace := groupWorkspaceProxyPairs(pairs)
+	for _, wsID := range sortedWorkspaceIDs(byWorkspace) {
+		ids := byWorkspace[wsID]
+		for start := 0; start < len(ids); start += pg.DeleteChunkSize {
+			chunk := ids[start:min(start+pg.DeleteChunkSize, len(ids))]
+			var siteIDs []uint64
+			if err := db.Table("proxy_scrape_site pss").
+				Distinct("pss.scrape_site_id").
+				Joins("JOIN user_scrape_site uss ON uss.scrape_site_id = pss.scrape_site_id AND uss.workspace_id = ?", wsID).
+				Where("pss.proxy_id IN ?", chunk).
+				Pluck("pss.scrape_site_id", &siteIDs).Error; err != nil {
+				return fmt.Errorf("read model: queue scrape-source stats for pairs: %w", err)
+			}
+			if len(siteIDs) > 0 {
+				sourceStatsDirtyMu.Lock()
+				for _, siteID := range siteIDs {
+					sourceStatsDirty[sourceStatsKey{WorkspaceID: wsID, ScrapeSiteID: siteID}] = struct{}{}
+				}
+				sourceStatsDirtyMu.Unlock()
+			}
+		}
+	}
+	return nil
+}
+
 func RefreshWorkspaceScrapeSourceStatsForWorkspaceProxyIDs(tx *gorm.DB, workspaceID uint, proxyIDs []uint64) error {
 	if tx == nil || workspaceID == 0 || len(proxyIDs) == 0 || !tx.Migrator().HasTable(&domain.WorkspaceScrapeSourceStat{}) {
 		return nil
@@ -782,11 +1010,33 @@ func RefreshWorkspaceScrapeSourceStatsForWorkspaceProxyIDs(tx *gorm.DB, workspac
 
 	affectedSiteIDs := make([]uint64, 0)
 	seenSites := make(map[uint64]struct{})
-	for start := 0; start < len(proxyIDs); start += pg.DeleteChunkSize {
-		end := start + pg.DeleteChunkSize
-		if end > len(proxyIDs) {
-			end = len(proxyIDs)
+	if pg.IsPostgresDialect(tx) {
+		const siteLookupBatchSize = 50000
+		for start := 0; start < len(proxyIDs); start += siteLookupBatchSize {
+			end := min(start+siteLookupBatchSize, len(proxyIDs))
+			var siteIDs []uint64
+			if err := tx.Raw(`
+				SELECT DISTINCT pss.scrape_site_id
+				FROM proxy_scrape_site pss
+				JOIN user_scrape_site uss
+				  ON uss.scrape_site_id = pss.scrape_site_id
+				 AND uss.workspace_id = ?
+				WHERE pss.proxy_id = ANY(CAST(? AS bigint[]))
+			`, workspaceID, pg.Uint64ArrayLiteral(proxyIDs[start:end])).Scan(&siteIDs).Error; err != nil {
+				return fmt.Errorf("read model: load user scrape-source ids for proxies: %w", err)
+			}
+			for _, siteID := range siteIDs {
+				if _, seen := seenSites[siteID]; !seen {
+					seenSites[siteID] = struct{}{}
+					affectedSiteIDs = append(affectedSiteIDs, siteID)
+				}
+			}
 		}
+		return RefreshWorkspaceScrapeSourceStatsForWorkspaceSites(tx, workspaceID, affectedSiteIDs)
+	}
+
+	for start := 0; start < len(proxyIDs); start += pg.DeleteChunkSize {
+		end := min(start+pg.DeleteChunkSize, len(proxyIDs))
 
 		var siteIDs []uint64
 		if err := tx.Table("proxy_scrape_site pss").
@@ -811,25 +1061,60 @@ func RefreshWorkspaceScrapeSourceStats(tx *gorm.DB, where string, args ...interf
 		return nil
 	}
 
+	// Materialize target sources, surviving links, and deduplicated candidate
+	// routes so overlapping scrape sources compute each route's current health
+	// once rather than repeating a correlated LATERAL lookup per link.
+	// Index the committed key projection even while a newer edit is pending;
+	// public readers mask pending health.
 	query := `
-WITH rows AS (
+WITH target_sources AS MATERIALIZED (
 	SELECT
 		uss.workspace_id,
 		ss.id AS scrape_site_id,
 		ss.url,
-		LOWER(split_part(ss.url, '://', 1)) AS protocol_key,
-		COUNT(up.proxy_id) AS proxy_count,
-		COALESCE(SUM(CASE WHEN pos.overall_alive IS TRUE THEN 1 ELSE 0 END), 0) AS alive_count,
-		COALESCE(SUM(CASE WHEN pos.overall_alive IS FALSE THEN 1 ELSE 0 END), 0) AS dead_count,
-		COALESCE(SUM(CASE WHEN up.proxy_id IS NOT NULL AND pos.proxy_id IS NULL THEN 1 ELSE 0 END), 0) AS unknown_count,
 		uss.created_at AS added_at
 	FROM user_scrape_site uss
 	JOIN scrape_sites ss ON ss.id = uss.scrape_site_id
-	LEFT JOIN (proxy_scrape_site pss JOIN user_proxies up ON up.proxy_id = pss.proxy_id)
-		ON pss.scrape_site_id = ss.id AND up.workspace_id = uss.workspace_id
-	LEFT JOIN LATERAL (` + evidence.CurrentOverallStatusForProxySQL("up.workspace_id", "up.proxy_id") + `) pos ON TRUE
 	` + where + `
-	GROUP BY uss.workspace_id, ss.id, ss.url, uss.created_at
+),
+links AS MATERIALIZED (
+	SELECT ts.workspace_id, ts.scrape_site_id, pss.proxy_id
+	FROM target_sources ts
+	JOIN proxy_scrape_site pss ON pss.scrape_site_id = ts.scrape_site_id
+	JOIN user_proxies up ON up.workspace_id = ts.workspace_id AND up.proxy_id = pss.proxy_id
+),
+candidates AS MATERIALIZED (
+	SELECT DISTINCT l.workspace_id, l.proxy_id
+	FROM links l
+),
+health AS MATERIALIZED (
+	` + evidence.CurrentOverallHealthForCandidatesSQL("candidates") + `
+),
+link_stats AS (
+	SELECT
+		l.workspace_id,
+		l.scrape_site_id,
+		COUNT(*) AS proxy_count,
+		COALESCE(SUM(CASE WHEN h.overall_alive IS TRUE THEN 1 ELSE 0 END), 0) AS alive_count,
+		COALESCE(SUM(CASE WHEN h.overall_alive IS FALSE THEN 1 ELSE 0 END), 0) AS dead_count,
+		COALESCE(SUM(CASE WHEN h.overall_alive IS NULL THEN 1 ELSE 0 END), 0) AS unknown_count
+	FROM links l
+	LEFT JOIN health h ON h.workspace_id = l.workspace_id AND h.proxy_id = l.proxy_id
+	GROUP BY l.workspace_id, l.scrape_site_id
+),
+rows AS (
+	SELECT
+		ts.workspace_id,
+		ts.scrape_site_id,
+		ts.url,
+		LOWER(split_part(ts.url, '://', 1)) AS protocol_key,
+		COALESCE(ls.proxy_count, 0) AS proxy_count,
+		COALESCE(ls.alive_count, 0) AS alive_count,
+		COALESCE(ls.dead_count, 0) AS dead_count,
+		COALESCE(ls.unknown_count, 0) AS unknown_count,
+		ts.added_at
+	FROM target_sources ts
+	LEFT JOIN link_stats ls ON ls.workspace_id = ts.workspace_id AND ls.scrape_site_id = ts.scrape_site_id
 )
 INSERT INTO user_scrape_source_stats (
 	workspace_id, scrape_site_id, url, protocol_key,
@@ -851,11 +1136,6 @@ ON CONFLICT (workspace_id, scrape_site_id) DO UPDATE SET
 	added_at = EXCLUDED.added_at,
 	updated_at = CURRENT_TIMESTAMP
 `
-	// Index the committed key projection even while a newer edit is pending.
-	// Public readers mask pending health. This preserves unchanged routes so
-	// clearing the pending flag requires rewriting only actual plan deltas.
-	query = strings.ReplaceAll(query, "NOT w.checker_dirty AND ", "")
-	query = strings.ReplaceAll(query, " AND NOT w.checker_dirty", "")
 	if err := tx.Exec(query, args...).Error; err != nil {
 		return fmt.Errorf("read model: refresh scrape-source stats: %w", err)
 	}

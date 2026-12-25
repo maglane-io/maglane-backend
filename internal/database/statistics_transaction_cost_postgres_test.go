@@ -15,6 +15,7 @@ import (
 	"maglane/internal/domain"
 	"maglane/internal/platform/pg"
 	"maglane/internal/platform/schema"
+	testdb "maglane/internal/testkit/db"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -125,7 +126,7 @@ SELECT ?,'current-http','tcp',n,1,TRUE,n,37,0,?,?,CURRENT_TIMESTAMP,CURRENT_TIME
 			t.Fatal(err)
 		}
 	}
-	if err := db.Exec("ANALYZE").Error; err != nil {
+	if err := testdb.AnalyzeSchema(db); err != nil {
 		t.Fatal(err)
 	}
 	type fixtureCounts struct{ Routes, Owners, Managed, Latest, History, Ledger, Reputation int64 }

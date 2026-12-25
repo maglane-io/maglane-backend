@@ -106,6 +106,33 @@ func TestViewBuildsOnceThenServesFromTheSnapshotPostgres(t *testing.T) {
 		t.Fatalf("cold view parts: %+v", cold)
 	}
 
+	// Every active route has one status. The counts and the protocol counts
+	// are what the proxy list's filters select.
+	status, protocols := cold.StatusBreakdown(), cold.AliveByProtocol()
+	if status == nil || protocols == nil || status.Alive != *cold.AliveCount() || status.Dead == 0 || status.Unchecked == 0 {
+		t.Fatalf("status counts: %+v, alive %d", status, *cold.AliveCount())
+	}
+	for name, count := range map[string]struct {
+		got   int64
+		where string
+	}{
+		"active":    {status.Alive + status.Dead + status.Unchecked, "TRUE"},
+		"dead":      {status.Dead, "NOT alive AND health_overall IS NOT NULL"},
+		"unchecked": {status.Unchecked, "NOT alive AND health_overall IS NULL"},
+		"http":      {protocols.HTTP, "alive_http"},
+		"https":     {protocols.HTTPS, "alive_https"},
+		"socks4":    {protocols.SOCKS4, "alive_socks4"},
+		"socks5":    {protocols.SOCKS5, "alive_socks5"},
+	} {
+		var want int64
+		if err := db.Raw("SELECT COUNT(*) FROM user_proxy_filter_indexes WHERE workspace_id = ? AND state = 'active' AND "+count.where, owner.ID).Scan(&want).Error; err != nil {
+			t.Fatal(err)
+		}
+		if count.got != want {
+			t.Fatalf("%s: %d routes, want %d", name, count.got, want)
+		}
+	}
+
 	// The snapshot SQL is exactly the existing queries' results.
 	direct, err := queryFastestAliveProxies(db, owner.ID, fastestLimit)
 	if err != nil {

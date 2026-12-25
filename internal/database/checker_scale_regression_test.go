@@ -63,7 +63,7 @@ func TestCheckerRefreshScalePostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := db.Exec("ANALYZE").Error; err != nil {
+	if err := testdb.AnalyzeSchema(db); err != nil {
 		t.Fatal(err)
 	}
 	stopped, stop := context.WithCancel(context.Background())
@@ -125,7 +125,7 @@ func TestCheckerRefreshScalePostgres(t *testing.T) {
 		t.Fatal("incremental snapshot changed an old or unrelated route")
 	}
 	for _, sql := range queries.Queries {
-		if strings.HasPrefix(sql, "SELECT") && (strings.Contains(sql, "FROM \"proxy_tag_assignments\"") || strings.Contains(sql, "FROM \"proxy_checker_plans\"")) && !strings.Contains(sql, "proxy_id IN") {
+		if strings.HasPrefix(sql, "SELECT") && (strings.Contains(sql, "FROM \"proxy_tag_assignments\"") || strings.Contains(sql, "FROM \"proxy_checker_plans\"")) && !strings.Contains(sql, "proxy_id IN") && !strings.Contains(sql, "proxy_id = ANY(") {
 			t.Fatal("membership refresh loaded unscoped routes", sql)
 		}
 	}

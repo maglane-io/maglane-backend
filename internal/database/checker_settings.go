@@ -76,9 +76,26 @@ func LoadCheckerWorkspace(ctx context.Context, workspaceID uint) (*checkerconfig
 			incremental = false
 		}
 		var affected []uint64
+		var liveAffected []uint64
 		if incremental {
-			if err := tx.Model(&domain.CheckerProxyChange{}).Where("workspace_id = ? AND revision > ? AND revision <= ?", workspaceID, previous.Value.CheckerRevision, workspace.CheckerRevision).Order("proxy_id").Pluck("proxy_id", &affected).Error; err != nil {
+			var changeRows []struct {
+				ProxyID uint64 `gorm:"column:proxy_id"`
+				Deleted bool   `gorm:"column:deleted"`
+			}
+			if err := tx.Model(&domain.CheckerProxyChange{}).
+				Select("proxy_id, deleted").
+				Where("workspace_id = ? AND revision > ? AND revision <= ?", workspaceID, previous.Value.CheckerRevision, workspace.CheckerRevision).
+				Order("proxy_id").
+				Scan(&changeRows).Error; err != nil {
 				return err
+			}
+			affected = make([]uint64, len(changeRows))
+			liveAffected = make([]uint64, 0, len(changeRows))
+			for i, row := range changeRows {
+				affected[i] = row.ProxyID
+				if !row.Deleted {
+					liveAffected = append(liveAffected, row.ProxyID)
+				}
 			}
 		}
 		settings := workspace.DefaultCheckerSettings()
@@ -86,7 +103,7 @@ func LoadCheckerWorkspace(ctx context.Context, workspaceID uint) (*checkerconfig
 		for _, rule := range settings.Rules {
 			tagIDs = append(tagIDs, rule.TagID)
 		}
-		assignments, err := loadCheckerAssignments(tx, workspaceID, tagIDs, affected, incremental)
+		assignments, err := loadCheckerAssignments(tx, workspaceID, tagIDs, liveAffected, incremental)
 		if err != nil {
 			return err
 		}
@@ -96,7 +113,7 @@ func LoadCheckerWorkspace(ctx context.Context, workspaceID uint) (*checkerconfig
 		}
 		keys := snapshot.Default.Keys
 		defaultChanged := workspace.CheckerGeneration == 0 || keys != [4]string{workspace.CheckerHTTPKey, workspace.CheckerHTTPSKey, workspace.CheckerSOCKS4Key, workspace.CheckerSOCKS5Key}
-		changedIDs, err := checkerProjectionDelta(tx, workspaceID, snapshot, affected, incremental)
+		changedIDs, err := checkerProjectionDelta(tx, workspaceID, snapshot, liveAffected, incremental)
 		if err != nil {
 			return err
 		}
@@ -170,11 +187,16 @@ func loadCheckerAssignments(tx *gorm.DB, workspaceID uint, tagIDs, affected []ui
 	if len(tagIDs) == 0 || (incremental && len(affected) == 0) {
 		return nil, nil
 	}
+	isPostgres := pg.IsPostgresDialect(tx)
 	var assignments []domain.ProxyTagAssignment
 	load := func(ids []uint64) error {
 		query := tx.Model(&domain.ProxyTagAssignment{}).Select("proxy_id, proxy_tag_id").Where("workspace_id = ? AND proxy_tag_id IN ?", workspaceID, tagIDs).Order("proxy_id")
 		if incremental {
-			query = query.Where("proxy_id IN ?", ids)
+			if isPostgres {
+				query = query.Where("proxy_id = ANY(CAST(? AS bigint[]))", pg.Uint64ArrayLiteral(ids))
+			} else {
+				query = query.Where("proxy_id IN ?", ids)
+			}
 		}
 		rows, err := query.Rows()
 		if err != nil {
@@ -194,8 +216,12 @@ func loadCheckerAssignments(tx *gorm.DB, workspaceID uint, tagIDs, affected []ui
 		err := load(nil)
 		return assignments, err
 	}
-	for start := 0; start < len(affected); start += pg.DeleteChunkSize {
-		if err := load(affected[start:min(start+pg.DeleteChunkSize, len(affected))]); err != nil {
+	batchSize := pg.DeleteChunkSize
+	if isPostgres {
+		batchSize = 25000
+	}
+	for start := 0; start < len(affected); start += batchSize {
+		if err := load(affected[start:min(start+batchSize, len(affected))]); err != nil {
 			return nil, err
 		}
 	}
@@ -205,6 +231,10 @@ func loadCheckerAssignments(tx *gorm.DB, workspaceID uint, tagIDs, affected []ui
 // Compare only affected persisted routes for an incremental refresh. A cold
 // snapshot streams the full sparse projection, without a protocol-row map.
 func checkerProjectionDelta(tx *gorm.DB, workspaceID uint, snapshot *checkerconfig.Workspace, affected []uint64, incremental bool) ([]uint64, error) {
+	if incremental && len(affected) == 0 {
+		return nil, nil
+	}
+	isPostgres := pg.IsPostgresDialect(tx)
 	remaining := make(map[uint64]uint8)
 	add := func(id uint64, plan *checkerconfig.Plan) {
 		var mask uint8
@@ -230,7 +260,11 @@ func checkerProjectionDelta(tx *gorm.DB, workspaceID uint, snapshot *checkerconf
 	load := func(ids []uint64) error {
 		query := tx.Model(&domain.ProxyCheckerPlan{}).Select("proxy_id,protocol_id,config_key,transport").Where("workspace_id = ?", workspaceID)
 		if incremental {
-			query = query.Where("proxy_id IN ?", ids)
+			if isPostgres {
+				query = query.Where("proxy_id = ANY(CAST(? AS bigint[]))", pg.Uint64ArrayLiteral(ids))
+			} else {
+				query = query.Where("proxy_id IN ?", ids)
+			}
 		}
 		rows, err := query.Rows()
 		if err != nil {
@@ -258,8 +292,12 @@ func checkerProjectionDelta(tx *gorm.DB, workspaceID uint, snapshot *checkerconf
 		return rows.Err()
 	}
 	if incremental {
-		for start := 0; start < len(affected); start += pg.DeleteChunkSize {
-			if err := load(affected[start:min(start+pg.DeleteChunkSize, len(affected))]); err != nil {
+		batchSize := pg.DeleteChunkSize
+		if isPostgres {
+			batchSize = 25000
+		}
+		for start := 0; start < len(affected); start += batchSize {
+			if err := load(affected[start:min(start+batchSize, len(affected))]); err != nil {
 				return nil, err
 			}
 		}
@@ -349,6 +387,14 @@ ON CONFLICT (workspace_id,proxy_id) DO UPDATE SET revision=excluded.revision, de
 // Capture removal in the ownership DELETE statement, before cascades erase
 // assignments and overrides. No additional failure-deletion SQL call is needed.
 func deleteManagedRoutes(tx *gorm.DB, workspaceID uint, proxyIDs []uint64, state string) (int64, bool, error) {
+	return deleteManagedRoutesWithRevision(tx, workspaceID, proxyIDs, state, 0)
+}
+
+// deleteManagedRoutesWithRevision runs the ownership delete using a pre-reserved
+// workspace checker revision when sharedRevision > 0 (for parallel bulk chunks),
+// taking FOR KEY SHARE on workspaces first so workers run concurrently without
+// inverting LoadCheckerWorkspace's lock order.
+func deleteManagedRoutesWithRevision(tx *gorm.DB, workspaceID uint, proxyIDs []uint64, state string, sharedRevision uint64) (int64, bool, error) {
 	if len(proxyIDs) == 0 {
 		return 0, false, nil
 	}
@@ -360,27 +406,236 @@ func deleteManagedRoutes(tx *gorm.DB, workspaceID uint, proxyIDs []uint64, state
 		result := query.Delete(&domain.ManagedProxy{})
 		return result.RowsAffected, false, result.Error
 	}
+	if sharedRevision > 0 {
+		if err := tx.Exec(`SELECT 1 FROM workspaces WHERE id = ? FOR KEY SHARE`, workspaceID).Error; err != nil {
+			return 0, false, err
+		}
+	}
+	idArray := pg.Uint64ArrayLiteral(proxyIDs)
 	var removed int64
 	var changed bool
-	err := tx.Raw(`WITH affected AS MATERIALIZED (
-SELECT up.proxy_id FROM user_proxies up WHERE up.workspace_id=? AND up.proxy_id IN ?
-AND (? = '' OR up.state=?) AND (
-EXISTS (SELECT 1 FROM proxy_checker_plans cp WHERE cp.workspace_id=up.workspace_id AND cp.proxy_id=up.proxy_id)
-OR EXISTS (SELECT 1 FROM checker_proxy_changes c WHERE c.workspace_id=up.workspace_id AND c.proxy_id=up.proxy_id))
+	// Bulk unconditional deletion (state == "") pre-deletes child tag
+	// assignments and checker plans in set-based index scans after workspace
+	// locking, avoiding per-row cascade deletes while keeping ON DELETE
+	// CASCADE as a safety net for concurrent inserts. State-guarded single-route
+	// deletions keep direct cascade so concurrent pauses cannot lose tags.
+	statePredicate := ""
+	childDeletes := ""
+	removeGate := `(SELECT COUNT(*) FROM recorded)>=0`
+	args := []any{workspaceID, idArray}
+	if state != "" {
+		statePredicate = ` AND state=?`
+		args = append(args, state)
+	}
+	args = append(args, workspaceID, workspaceID)
+	revisionCTE := `UPDATE workspaces SET checker_revision=checker_revision+1,checker_dirty=TRUE
+WHERE id=? AND EXISTS (SELECT 1 FROM affected) RETURNING id,checker_revision`
+	if sharedRevision > 0 {
+		revisionCTE = `SELECT CAST(? AS bigint) AS id, CAST(? AS bigint) AS checker_revision WHERE EXISTS (SELECT 1 FROM affected)`
+		args = append(args, workspaceID, sharedRevision)
+	} else {
+		args = append(args, workspaceID)
+	}
+	if state == "" {
+		childDeletes = `, del_tags AS (
+DELETE FROM proxy_tag_assignments
+WHERE workspace_id=? AND proxy_id = ANY(ARRAY(SELECT proxy_id FROM target))
+AND (SELECT COUNT(*) FROM recorded)>=0
+RETURNING 1
+), del_plans AS (
+DELETE FROM proxy_checker_plans
+WHERE workspace_id=? AND proxy_id = ANY(ARRAY(SELECT proxy_id FROM affected))
+AND (SELECT COUNT(*) FROM recorded)>=0
+RETURNING 1
+)`
+		removeGate = `(SELECT COUNT(*) FROM del_tags)>=0 AND (SELECT COUNT(*) FROM del_plans)>=0`
+		args = append(args, workspaceID, workspaceID)
+	}
+	args = append(args, workspaceID)
+	if state != "" {
+		args = append(args, state)
+	}
+	query := `WITH target AS MATERIALIZED (
+SELECT proxy_id FROM user_proxies
+WHERE workspace_id=? AND proxy_id = ANY(CAST(? AS bigint[]))` + statePredicate + `
+), affected AS MATERIALIZED (
+SELECT cp.proxy_id FROM proxy_checker_plans cp
+WHERE cp.workspace_id=? AND cp.proxy_id = ANY(ARRAY(SELECT proxy_id FROM target))
+UNION
+SELECT c.proxy_id FROM checker_proxy_changes c
+WHERE c.workspace_id=? AND c.proxy_id = ANY(ARRAY(SELECT proxy_id FROM target))
 ), revision AS (
-UPDATE workspaces SET checker_revision=checker_revision+1,checker_dirty=TRUE
-WHERE id=? AND EXISTS (SELECT 1 FROM affected) RETURNING id,checker_revision
+` + revisionCTE + `
 ), recorded AS (
 INSERT INTO checker_proxy_changes (workspace_id,proxy_id,revision,deleted)
 SELECT r.id,a.proxy_id,r.checker_revision,TRUE FROM revision r CROSS JOIN affected a
+ORDER BY a.proxy_id
 ON CONFLICT (workspace_id,proxy_id) DO UPDATE SET revision=excluded.revision,deleted=TRUE,updated_at=CURRENT_TIMESTAMP
 RETURNING proxy_id
-), removed AS (
-DELETE FROM user_proxies WHERE workspace_id=? AND proxy_id IN ? AND (? = '' OR state=?)
-AND (SELECT COUNT(*) FROM recorded)>=0 RETURNING proxy_id
+)` + childDeletes + `, removed AS (
+DELETE FROM user_proxies
+WHERE workspace_id=? AND proxy_id = ANY(ARRAY(SELECT proxy_id FROM target))` + statePredicate + `
+AND ` + removeGate + `
+RETURNING proxy_id
 )
-SELECT COUNT(*),(SELECT COUNT(*)>0 FROM recorded) FROM removed`, workspaceID, proxyIDs, state, state, workspaceID, workspaceID, proxyIDs, state, state).Row().Scan(&removed, &changed)
+SELECT COUNT(*),(SELECT COUNT(*)>0 FROM recorded) FROM removed`
+	err := tx.Raw(query, args...).Row().Scan(&removed, &changed)
 	return removed, changed, err
+}
+
+// deleteActiveManagedRoutesBatchPostgres deletes active managed proxies across
+// one or more workspaces in a single lock-ordered CTE. Workspaces with checker
+// overrides are locked first in ascending id order, followed by active
+// user_proxies rows in primary-key order (re-verifying state='active' under
+// READ COMMITTED EvalPlanQual so concurrent pauses cannot lose tags or record
+// deleted tombstones). Child tag assignments and checker plans are pre-deleted
+// in bulk before deleting user_proxies.
+func deleteActiveManagedRoutesBatchPostgres(tx *gorm.DB, pairs []readmodel.WorkspaceProxyPair) ([]readmodel.WorkspaceProxyPair, []uint, error) {
+	if len(pairs) == 0 {
+		return nil, nil, nil
+	}
+	wsIDs := make([]uint, len(pairs))
+	proxyIDs := make([]uint64, len(pairs))
+	for i, pair := range pairs {
+		wsIDs[i] = pair.WorkspaceID
+		proxyIDs[i] = pair.ProxyID
+	}
+
+	const query = `
+WITH req(workspace_id, proxy_id) AS MATERIALIZED (
+	SELECT workspace_id, proxy_id
+	FROM unnest(CAST(? AS bigint[]), CAST(? AS bigint[])) AS t(workspace_id, proxy_id)
+),
+target AS MATERIALIZED (
+	SELECT up.workspace_id, up.proxy_id
+	FROM req
+	JOIN user_proxies up
+	  ON up.workspace_id = req.workspace_id
+	 AND up.proxy_id = req.proxy_id
+	 AND up.state = ?
+),
+affected AS MATERIALIZED (
+	SELECT cp.workspace_id, cp.proxy_id
+	FROM target t
+	JOIN proxy_checker_plans cp
+	  ON cp.workspace_id = t.workspace_id AND cp.proxy_id = t.proxy_id
+	UNION
+	SELECT c.workspace_id, c.proxy_id
+	FROM target t
+	JOIN checker_proxy_changes c
+	  ON c.workspace_id = t.workspace_id AND c.proxy_id = t.proxy_id
+),
+locked_workspaces AS MATERIALIZED (
+	SELECT w.id
+	FROM workspaces w
+	WHERE w.id IN (SELECT workspace_id FROM affected)
+	ORDER BY w.id
+	FOR UPDATE OF w
+),
+locked_active AS MATERIALIZED (
+	SELECT up.workspace_id, up.proxy_id
+	FROM target t
+	JOIN user_proxies up
+	  ON up.workspace_id = t.workspace_id
+	 AND up.proxy_id = t.proxy_id
+	WHERE up.state = ?
+	  AND (SELECT COUNT(*) FROM locked_workspaces) >= 0
+	ORDER BY up.workspace_id, up.proxy_id
+	FOR UPDATE OF up
+),
+live_affected AS MATERIALIZED (
+	SELECT a.workspace_id, a.proxy_id
+	FROM affected a
+	JOIN locked_active la
+	  ON la.workspace_id = a.workspace_id AND la.proxy_id = a.proxy_id
+),
+revision AS (
+	UPDATE workspaces w
+	SET checker_revision = w.checker_revision + 1,
+	    checker_dirty = TRUE
+	FROM (SELECT DISTINCT workspace_id FROM live_affected) aw
+	WHERE w.id = aw.workspace_id
+	RETURNING w.id, w.checker_revision
+),
+recorded AS (
+	INSERT INTO checker_proxy_changes (workspace_id, proxy_id, revision, deleted)
+	SELECT r.id, a.proxy_id, r.checker_revision, TRUE
+	FROM revision r
+	JOIN live_affected a ON a.workspace_id = r.id
+	ORDER BY r.id, a.proxy_id
+	ON CONFLICT (workspace_id, proxy_id) DO UPDATE
+		SET revision = excluded.revision,
+		    deleted = TRUE,
+		    updated_at = CURRENT_TIMESTAMP
+	RETURNING workspace_id, proxy_id
+),
+del_tags AS (
+	DELETE FROM proxy_tag_assignments pta
+	USING locked_active la
+	WHERE pta.workspace_id = la.workspace_id
+	  AND pta.proxy_id = la.proxy_id
+	  AND (SELECT COUNT(*) FROM recorded) >= 0
+	RETURNING 1
+),
+del_plans AS (
+	DELETE FROM proxy_checker_plans cp
+	USING live_affected la
+	WHERE cp.workspace_id = la.workspace_id
+	  AND cp.proxy_id = la.proxy_id
+	  AND (SELECT COUNT(*) FROM recorded) >= 0
+	RETURNING 1
+),
+removed AS (
+	DELETE FROM user_proxies up
+	USING locked_active la
+	WHERE up.workspace_id = la.workspace_id
+	  AND up.proxy_id = la.proxy_id
+	  AND (SELECT COUNT(*) FROM del_tags) >= 0
+	  AND (SELECT COUNT(*) FROM del_plans) >= 0
+	RETURNING up.workspace_id, up.proxy_id
+)
+SELECT
+	r.workspace_id,
+	r.proxy_id,
+	EXISTS (SELECT 1 FROM recorded rec WHERE rec.workspace_id = r.workspace_id) AS checker_changed
+FROM removed r`
+
+	rows, err := tx.Raw(
+		query,
+		pg.UintArrayLiteral(wsIDs),
+		pg.Uint64ArrayLiteral(proxyIDs),
+		domain.ManagedProxyStateActive,
+		domain.ManagedProxyStateActive,
+	).Rows()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+
+	deleted := make([]readmodel.WorkspaceProxyPair, 0, len(pairs))
+	var changedWorkspaces []uint
+	seenChangedWS := make(map[uint]struct{})
+	for rows.Next() {
+		var pair readmodel.WorkspaceProxyPair
+		var checkerChanged bool
+		if err := rows.Scan(&pair.WorkspaceID, &pair.ProxyID, &checkerChanged); err != nil {
+			return nil, nil, err
+		}
+		deleted = append(deleted, pair)
+		if checkerChanged {
+			if _, ok := seenChangedWS[pair.WorkspaceID]; !ok {
+				seenChangedWS[pair.WorkspaceID] = struct{}{}
+				changedWorkspaces = append(changedWorkspaces, pair.WorkspaceID)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, nil, err
+	}
+	return deleted, changedWorkspaces, nil
 }
 
 // Tombstones survive missed notifications. Once old deleted rows expire,

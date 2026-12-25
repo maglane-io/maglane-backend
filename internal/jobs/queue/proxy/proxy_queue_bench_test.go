@@ -297,3 +297,57 @@ func benchmarkProxyQueueCycle(b *testing.B, concurrent bool) {
 		}
 	}
 }
+
+// BenchmarkRemoveFromQueueBulk measures administrative bulk removal of 200,000
+// queued routes against an empty disposable Redis database.
+func BenchmarkRemoveFromQueueBulk(b *testing.B) {
+	redisURL := os.Getenv("MAGLANE_BENCH_REDIS_URL")
+	if redisURL == "" {
+		b.Skip("MAGLANE_BENCH_REDIS_URL is not set")
+	}
+	options, err := redis.ParseURL(redisURL)
+	if err != nil {
+		b.Fatal(err)
+	}
+	client := redis.NewClient(options)
+	b.Cleanup(func() { _ = client.Close() })
+	ctx := context.Background()
+	if size, err := client.DBSize(ctx).Result(); err != nil || size != 0 {
+		b.Fatalf("benchmark requires an empty disposable Redis database: size=%d, error=%v", size, err)
+	}
+
+	const count = 200000
+	queue := NewRedisProxyQueue(client, nil)
+	proxies := make([]domain.Proxy, count)
+	for i := range proxies {
+		proxies[i] = domain.Proxy{Hash: []byte(fmt.Sprintf("bulk-remove-bench-%012d", i))}
+	}
+	seed := func() {
+		pipe := client.Pipeline()
+		for i, proxy := range proxies {
+			member := string(proxy.Hash)
+			pipe.Set(ctx, proxyKeyPrefix+member, `{"ID":1}`, 0)
+			pipe.ZAdd(ctx, queue.queueKeyForMember(member), redis.Z{Score: 1000, Member: member})
+			if (i+1)%2000 == 0 {
+				if _, err := pipe.Exec(ctx); err != nil {
+					b.Fatal(err)
+				}
+			}
+		}
+		if _, err := pipe.Exec(ctx); err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	b.Cleanup(func() { _ = client.FlushDB(ctx).Err() })
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		seed()
+		b.StartTimer()
+		if err := queue.RemoveFromQueue(proxies); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
