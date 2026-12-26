@@ -453,7 +453,7 @@ func seedDevelopmentUsage(tx *gorm.DB, workspace domain.Workspace, active uint64
 			ActiveRoutes: active, PeakActiveRoutes: active, CheckAttempts: measured.Requests, Checks: measured.Requests,
 			ProtocolChecks: measured.ProtocolChecks, CreatedAt: start, UpdatedAt: options.Now}
 		if start.Equal(currentStart) {
-			period.ManagedRequests, period.ManagedBytes = uint64(routes*240), uint64(routes)*1250000
+			period.ManagedRequests, period.ManagedBytes = uint64(routes*1000), uint64(routes)*48_000_000
 		}
 		periods = append(periods, period)
 	}
