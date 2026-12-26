@@ -72,6 +72,32 @@ func (a TimestamptzArray) Value() (driver.Value, error) {
 	return string(buf), nil
 }
 
+// NullableTimestamptzArray encodes nullable timestamps as a PostgreSQL
+// timestamptz[] literal, truncated to microseconds like TimestamptzArray.
+type NullableTimestamptzArray []*time.Time
+
+func (a NullableTimestamptzArray) Value() (driver.Value, error) {
+	if len(a) == 0 {
+		return "{}", nil
+	}
+	buf := make([]byte, 0, 2+len(a)*34)
+	buf = append(buf, '{')
+	for i, ts := range a {
+		if i > 0 {
+			buf = append(buf, ',')
+		}
+		if ts == nil {
+			buf = append(buf, "NULL"...)
+			continue
+		}
+		buf = append(buf, '"')
+		buf = ts.UTC().Truncate(time.Microsecond).AppendFormat(buf, time.RFC3339Nano)
+		buf = append(buf, '"')
+	}
+	buf = append(buf, '}')
+	return string(buf), nil
+}
+
 // Uint64Array encodes uint64 values as a PostgreSQL bigint[] literal.
 type Uint64Array []uint64
 

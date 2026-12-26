@@ -684,13 +684,13 @@ func DecodeStatisticEvidence(stat *domain.ProxyStatistic, configs map[int32]doma
 func WorkspaceStatisticEvidenceFilterSQL(sqlite bool, table string, workspaceID uint) (string, []any) {
 	if sqlite {
 		return "(" + table + ".evidence_id IS NULL AND " + table + ".evidence_ids IS NULL) OR (" +
-			table + ".evidence_id IS NOT NULL AND ABS(" + table + ".evidence_id) IN (SELECT id FROM checker_configs WHERE workspace_id = ?)) OR (" +
-			table + ".evidence_ids IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(" + table + ".evidence_ids) e WHERE ABS(CAST(e.value AS INTEGER)) IN (SELECT id FROM checker_configs WHERE workspace_id = ?)))",
+				table + ".evidence_id IS NOT NULL AND ABS(" + table + ".evidence_id) IN (SELECT id FROM checker_configs WHERE workspace_id = ?)) OR (" +
+				table + ".evidence_ids IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(" + table + ".evidence_ids) e WHERE ABS(CAST(e.value AS INTEGER)) IN (SELECT id FROM checker_configs WHERE workspace_id = ?)))",
 			[]any{workspaceID, workspaceID}
 	}
 	return "(" + table + ".evidence_id IS NULL AND " + table + ".evidence_ids IS NULL) OR (" +
-		table + ".evidence_id IS NOT NULL AND ABS(" + table + ".evidence_id) IN (SELECT id FROM checker_configs WHERE workspace_id = ?)) OR (" +
-		table + ".evidence_ids IS NOT NULL AND " + table + ".evidence_ids && ARRAY(SELECT s.id FROM checker_configs cc CROSS JOIN LATERAL (VALUES (cc.id), (-cc.id)) AS s(id) WHERE cc.workspace_id = ?))",
+			table + ".evidence_id IS NOT NULL AND ABS(" + table + ".evidence_id) IN (SELECT id FROM checker_configs WHERE workspace_id = ?)) OR (" +
+			table + ".evidence_ids IS NOT NULL AND " + table + ".evidence_ids && ARRAY(SELECT s.id FROM checker_configs cc CROSS JOIN LATERAL (VALUES (cc.id), (-cc.id)) AS s(id) WHERE cc.workspace_id = ?))",
 		[]any{workspaceID, workspaceID}
 }
 
@@ -700,13 +700,13 @@ func WorkspaceStatisticEvidenceFilterSQL(sqlite bool, table string, workspaceID 
 func WorkspaceStatisticAliveExprSQL(sqlite bool, table string, workspaceID uint) (string, []any) {
 	if sqlite {
 		return "CASE WHEN " + table + ".evidence_id IS NULL AND " + table + ".evidence_ids IS NULL THEN " + table + ".alive " +
-			"WHEN " + table + ".evidence_id IS NOT NULL THEN " + table + ".evidence_id IN (SELECT id FROM checker_configs WHERE workspace_id = ?) " +
-			"ELSE EXISTS (SELECT 1 FROM json_each(" + table + ".evidence_ids) e WHERE CAST(e.value AS INTEGER) IN (SELECT id FROM checker_configs WHERE workspace_id = ?)) END",
+				"WHEN " + table + ".evidence_id IS NOT NULL THEN " + table + ".evidence_id IN (SELECT id FROM checker_configs WHERE workspace_id = ?) " +
+				"ELSE EXISTS (SELECT 1 FROM json_each(" + table + ".evidence_ids) e WHERE CAST(e.value AS INTEGER) IN (SELECT id FROM checker_configs WHERE workspace_id = ?)) END",
 			[]any{workspaceID, workspaceID}
 	}
 	return "CASE WHEN " + table + ".evidence_id IS NULL AND " + table + ".evidence_ids IS NULL THEN " + table + ".alive " +
-		"WHEN " + table + ".evidence_id IS NOT NULL THEN " + table + ".evidence_id IN (SELECT id FROM checker_configs WHERE workspace_id = ?) " +
-		"ELSE " + table + ".evidence_ids && ARRAY(SELECT id FROM checker_configs WHERE workspace_id = ?) END",
+			"WHEN " + table + ".evidence_id IS NOT NULL THEN " + table + ".evidence_id IN (SELECT id FROM checker_configs WHERE workspace_id = ?) " +
+			"ELSE " + table + ".evidence_ids && ARRAY(SELECT id FROM checker_configs WHERE workspace_id = ?) END",
 		[]any{workspaceID, workspaceID}
 }
 

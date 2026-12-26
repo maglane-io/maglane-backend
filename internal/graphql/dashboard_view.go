@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"maglane/internal/api/dto"
 	"maglane/internal/dashboard"
 
 	gql "github.com/graphql-go/graphql"
@@ -134,15 +135,7 @@ func newDashboardViewType(reputationType, countryType, judgeType, recentType, fa
 			"countryBreakdown": &gql.Field{
 				Type: gql.NewList(gql.NewNonNull(countryType)),
 				Resolve: func(p gql.ResolveParams) (interface{}, error) {
-					countries := p.Source.(dashboard.View).CountryBreakdown()
-					if countries == nil {
-						return nil, nil
-					}
-					result := make([]map[string]interface{}, 0, len(countries))
-					for _, entry := range countries {
-						result = append(result, map[string]interface{}{"country": entry.Country, "count": int(entry.Count)})
-					}
-					return result, nil
+					return countryMaps(p.Source.(dashboard.View).CountryBreakdown()), nil
 				},
 			},
 			"judgeValidProxies": &gql.Field{
@@ -280,6 +273,13 @@ func newDashboardViewType(reputationType, countryType, judgeType, recentType, fa
 					return map[string]interface{}{"alive": float64(status.Alive), "dead": float64(status.Dead), "unchecked": float64(status.Unchecked)}, nil
 				},
 			},
+			"aliveByCountry": &gql.Field{
+				Type:        gql.NewList(gql.NewNonNull(countryType)),
+				Description: "Alive active routes per country, most first. Countries without an alive route are left out. Outdated while healthOutdated; null before any health is built.",
+				Resolve: func(p gql.ResolveParams) (interface{}, error) {
+					return countryMaps(p.Source.(dashboard.View).AliveByCountry()), nil
+				},
+			},
 			"aliveByProtocol": &gql.Field{
 				Type:        protocolBreakdownType,
 				Description: "Alive active routes per protocol, as the proxy list filters them. Outdated while healthOutdated; null before any health is built.",
@@ -314,4 +314,17 @@ func optionalTime(value *time.Time) interface{} {
 		return nil
 	}
 	return *value
+}
+
+// countryMaps returns an untyped nil for a nil list, so an absent part
+// resolves to null and an empty one to an empty list.
+func countryMaps(countries []dto.DashboardCountryCount) interface{} {
+	if countries == nil {
+		return nil
+	}
+	result := make([]map[string]interface{}, 0, len(countries))
+	for _, entry := range countries {
+		result = append(result, map[string]interface{}{"country": entry.Country, "count": int(entry.Count)})
+	}
+	return result
 }

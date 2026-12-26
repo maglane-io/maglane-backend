@@ -15,6 +15,10 @@ import (
 )
 
 func queueProxyReputationRefresh(tx *gorm.DB, proxyIDs []uint64) error {
+	return queueProxyReputationRefreshWithMinTimes(tx, proxyIDs, nil)
+}
+
+func queueProxyReputationRefreshWithMinTimes(tx *gorm.DB, proxyIDs []uint64, minCreatedByProxy map[uint64]time.Time) error {
 	if len(proxyIDs) == 0 || !tx.Migrator().HasTable(&domain.ProxyReputationRefresh{}) {
 		return nil
 	}
@@ -22,23 +26,44 @@ func queueProxyReputationRefresh(tx *gorm.DB, proxyIDs []uint64) error {
 	sort.Slice(proxyIDs, func(i, j int) bool { return proxyIDs[i] < proxyIDs[j] })
 	now := time.Now().UTC()
 	if len(proxyIDs) >= 32 && pg.IsPostgresDialect(tx) {
+		minCreatedAt := make(pg.NullableTimestamptzArray, len(proxyIDs))
+		for i, id := range proxyIDs {
+			if ts := minCreatedByProxy[id]; !ts.IsZero() {
+				minCreatedAt[i] = &ts
+			}
+		}
+		// LEAST ignores NULLs, so an unknown time never hides a known one.
 		return tx.Exec(`
-			INSERT INTO proxy_reputation_refreshes (proxy_id, version, requested_at, lease_until)
-			SELECT v.proxy_id, 1, ?, ?
-			FROM unnest(?::bigint[]) AS v(proxy_id)
+			INSERT INTO proxy_reputation_refreshes (proxy_id, version, requested_at, lease_until, min_created_at)
+			SELECT v.proxy_id, 1, ?, ?, v.min_created_at
+			FROM unnest(?::bigint[], ?::timestamptz[]) AS v(proxy_id, min_created_at)
 			ON CONFLICT (proxy_id) DO UPDATE
-			SET version = proxy_reputation_refreshes.version + 1
-		`, now, time.Time{}, pg.Uint64Array(proxyIDs)).Error
+			SET version = proxy_reputation_refreshes.version + 1,
+				min_created_at = LEAST(proxy_reputation_refreshes.min_created_at, EXCLUDED.min_created_at)
+		`, now, time.Time{}, pg.Uint64Array(proxyIDs), minCreatedAt).Error
 	}
 	for start := 0; start < len(proxyIDs); start += 1000 {
 		jobs := make([]domain.ProxyReputationRefresh, 0, min(1000, len(proxyIDs)-start))
 		for _, id := range proxyIDs[start:min(start+1000, len(proxyIDs))] {
-			jobs = append(jobs, domain.ProxyReputationRefresh{ProxyID: id, Version: 1, RequestedAt: now})
+			job := domain.ProxyReputationRefresh{ProxyID: id, Version: 1, RequestedAt: now}
+			if minCreatedByProxy != nil {
+				if ts := minCreatedByProxy[id]; !ts.IsZero() {
+					t := ts.UTC().Truncate(time.Microsecond)
+					job.MinCreatedAt = &t
+				}
+			}
+			jobs = append(jobs, job)
 		}
 		if err := tx.Clauses(clause.OnConflict{
 			Columns: []clause.Column{{Name: "proxy_id"}},
 			DoUpdates: clause.Assignments(map[string]any{
 				"version": gorm.Expr("proxy_reputation_refreshes.version + 1"),
+				"min_created_at": gorm.Expr(
+					"CASE WHEN proxy_reputation_refreshes.min_created_at IS NULL THEN excluded.min_created_at " +
+						"WHEN excluded.min_created_at IS NULL THEN proxy_reputation_refreshes.min_created_at " +
+						"WHEN excluded.min_created_at < proxy_reputation_refreshes.min_created_at THEN excluded.min_created_at " +
+						"ELSE proxy_reputation_refreshes.min_created_at END",
+				),
 			}),
 		}).Create(&jobs).Error; err != nil {
 			return err
@@ -65,7 +90,7 @@ func ClaimProxyReputationRefreshes(ctx context.Context, limit int, lease time.Du
 			WHERE proxy_id IN (SELECT proxy_id FROM proxy_reputation_refreshes
 				WHERE lease_until <= ? ORDER BY requested_at, proxy_id
 				LIMIT ? FOR UPDATE SKIP LOCKED)
-			RETURNING proxy_id, version, requested_at, lease_until`, until, now, limit).Scan(&jobs).Error
+			RETURNING proxy_id, version, requested_at, lease_until, min_created_at`, until, now, limit).Scan(&jobs).Error
 		return jobs, err
 	}
 	err := db.Transaction(func(tx *gorm.DB) error {
@@ -98,9 +123,13 @@ func CompleteProxyReputationRefreshes(ctx context.Context, jobs []domain.ProxyRe
 				completedArgs = append(completedArgs, job.ProxyID, job.Version, job.LeaseUntil)
 			}
 			if succeeded {
-				if err := tx.Exec("DELETE FROM proxy_reputation_refreshes WHERE (proxy_id, version, lease_until) IN ("+
-					strings.Join(completedRows, ",")+")", completedArgs...).Error; err != nil {
-					return err
+				res := tx.Exec("DELETE FROM proxy_reputation_refreshes WHERE (proxy_id, version, lease_until) IN ("+
+					strings.Join(completedRows, ",")+")", completedArgs...)
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected == int64(len(chunk)) {
+					continue
 				}
 			}
 			until := time.Time{}

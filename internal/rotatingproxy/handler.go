@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/charmbracelet/log"
@@ -22,6 +23,7 @@ import (
 	"maglane/internal/database"
 	"maglane/internal/domain"
 	jobruntime "maglane/internal/jobs/runtime"
+	"maglane/internal/rotatortraffic"
 	"maglane/internal/support"
 )
 
@@ -49,11 +51,13 @@ var (
 type proxyHandler struct {
 	rotator     domain.RotatingProxy
 	connections *rotatorConnections
+	traffic     *rotatortraffic.Recorder
 }
 
 type socksProxyHandler struct {
 	rotator     domain.RotatingProxy
 	connections *rotatorConnections
+	traffic     *rotatortraffic.Recorder
 }
 
 func newSocksProxyHandler(rotator domain.RotatingProxy) *socksProxyHandler {
@@ -78,38 +82,46 @@ func (h *socksProxyHandler) handleSocks5(conn net.Conn) {
 		return
 	}
 
+	attempt := h.traffic.Begin(h.rotator.WorkspaceID, h.rotator.ID, rotatortraffic.Tunnel)
 	next, err := getNextRotatingProxyFunc(h.rotator.WorkspaceID, h.rotator.ID)
 	if err != nil {
+		attempt.Finish(selectionOutcome(err))
 		_ = writeSocks5Reply(conn, 0x01)
 		return
 	}
 
 	if !supportedUpstream(next.Protocol) {
+		attempt.Finish(rotatortraffic.InternalFailed)
 		_ = writeSocks5Reply(conn, 0x07)
 		return
 	}
 
 	upstreamConn, err := connectForRotator(h.connections, target, next)
 	if err != nil {
+		attempt.Finish(tunnelOutcome(h.connections, err))
 		_ = writeSocks5Reply(conn, 0x05)
 		return
 	}
 	if !h.connections.add(upstreamConn, true) {
+		attempt.Finish(rotatortraffic.Cancelled)
 		return
 	}
 	defer h.connections.remove(upstreamConn)
 	defer upstreamConn.Close()
 
 	if err := writeSocks5Success(conn, upstreamConn.LocalAddr()); err != nil {
+		attempt.Finish(rotatortraffic.Cancelled)
 		_ = upstreamConn.Close()
 		return
 	}
 
+	attempt.Finish(rotatortraffic.Succeeded)
 	clearConnDeadline(conn)
 	clearConnDeadline(upstreamConn)
 	recordManagedTrafficFunc(h.rotator.WorkspaceID, 1, 0)
 	managedBytes := pipeConnections(conn, upstreamConn)
 	recordManagedTrafficFunc(h.rotator.WorkspaceID, 0, managedBytes)
+	h.traffic.AddBytes(h.rotator.WorkspaceID, h.rotator.ID, rotatortraffic.Tunnel, managedBytes)
 }
 
 func (h *socksProxyHandler) performSocks5Handshake(conn net.Conn) (string, error) {
@@ -258,33 +270,45 @@ func (h *socksProxyHandler) handleSocks4(conn net.Conn) {
 	port := binary.BigEndian.Uint16(dstPort)
 	target := net.JoinHostPort(targetHost, strconv.Itoa(int(port)))
 
+	attempt := h.traffic.Begin(h.rotator.WorkspaceID, h.rotator.ID, rotatortraffic.Tunnel)
 	next, err := getNextRotatingProxyFunc(h.rotator.WorkspaceID, h.rotator.ID)
-	if err != nil || !supportedUpstream(next.Protocol) {
+	if err != nil {
+		attempt.Finish(selectionOutcome(err))
+		_ = writeSocks4Response(conn, 0x5B, dstPort, dstIP)
+		return
+	}
+	if !supportedUpstream(next.Protocol) {
+		attempt.Finish(rotatortraffic.InternalFailed)
 		_ = writeSocks4Response(conn, 0x5B, dstPort, dstIP)
 		return
 	}
 
 	upstreamConn, err := connectForRotator(h.connections, target, next)
 	if err != nil {
+		attempt.Finish(tunnelOutcome(h.connections, err))
 		_ = writeSocks4Response(conn, 0x5B, dstPort, dstIP)
 		return
 	}
 	if !h.connections.add(upstreamConn, true) {
+		attempt.Finish(rotatortraffic.Cancelled)
 		return
 	}
 	defer h.connections.remove(upstreamConn)
 	defer upstreamConn.Close()
 
 	if err := writeSocks4Response(conn, 0x5A, dstPort, dstIP); err != nil {
+		attempt.Finish(rotatortraffic.Cancelled)
 		_ = upstreamConn.Close()
 		return
 	}
 
+	attempt.Finish(rotatortraffic.Succeeded)
 	clearConnDeadline(conn)
 	clearConnDeadline(upstreamConn)
 	recordManagedTrafficFunc(h.rotator.WorkspaceID, 1, 0)
 	managedBytes := pipeConnections(conn, upstreamConn)
 	recordManagedTrafficFunc(h.rotator.WorkspaceID, 0, managedBytes)
+	h.traffic.AddBytes(h.rotator.WorkspaceID, h.rotator.ID, rotatortraffic.Tunnel, managedBytes)
 }
 func (h *proxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !h.authenticateClient(w, r) {
@@ -347,24 +371,29 @@ func (h *proxyHandler) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()
 	}
 
+	attempt := h.traffic.Begin(h.rotator.WorkspaceID, h.rotator.ID, rotatortraffic.HTTP)
 	next, err := getNextRotatingProxyFunc(h.rotator.WorkspaceID, h.rotator.ID)
 	if err != nil {
+		attempt.Finish(selectionOutcome(err))
 		http.Error(w, "failed to acquire upstream proxy", http.StatusBadGateway)
 		return
 	}
 
 	if !supportedUpstream(next.Protocol) {
+		attempt.Finish(rotatortraffic.InternalFailed)
 		http.Error(w, "upstream protocol not supported by rotator", http.StatusBadGateway)
 		return
 	}
 
 	if maxRequestBodyBytes > 0 && r.ContentLength > int64(maxRequestBodyBytes) {
+		attempt.Discard()
 		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
 
 	upstreamBody, upstreamContentLength, err := prepareUpstreamRequestBody(r.Body, r.ContentLength, maxRequestBodyBytes)
 	if err != nil {
+		attempt.Discard()
 		if errors.Is(err, errRequestBodyTooLarge) {
 			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 			return
@@ -372,16 +401,18 @@ func (h *proxyHandler) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to read request body", http.StatusBadRequest)
 		return
 	}
-	managedBytes := uint64(0)
+	// The transport may still read the body after RoundTrip returned.
+	var managedBytes atomic.Uint64
+	var countedBody *managedTrafficReadCloser
 	if upstreamBody != nil {
-		upstreamBody = &managedTrafficReadCloser{
-			ReadCloser: upstreamBody,
-			bytes:      &managedBytes,
-		}
+		countedBody = &managedTrafficReadCloser{ReadCloser: upstreamBody, bytes: &managedBytes}
+		upstreamBody = countedBody
 	}
 	recordManagedTrafficFunc(h.rotator.WorkspaceID, 1, 0)
 	defer func() {
-		recordManagedTrafficFunc(h.rotator.WorkspaceID, 0, managedBytes)
+		transferred := managedBytes.Load()
+		recordManagedTrafficFunc(h.rotator.WorkspaceID, 0, transferred)
+		h.traffic.AddBytes(h.rotator.WorkspaceID, h.rotator.ID, rotatortraffic.HTTP, transferred)
 	}()
 
 	targetURL := r.URL
@@ -411,6 +442,7 @@ func (h *proxyHandler) handleHTTP(w http.ResponseWriter, r *http.Request) {
 
 	newReq, err := http.NewRequestWithContext(ctx, r.Method, targetURL.String(), upstreamBody)
 	if err != nil {
+		attempt.Finish(rotatortraffic.InternalFailed)
 		http.Error(w, "failed to build upstream request", http.StatusInternalServerError)
 		return
 	}
@@ -425,6 +457,14 @@ func (h *proxyHandler) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	transport := buildHTTPTransportWithConnector(next, connectFn)
 	resp, err := transport.RoundTrip(newReq)
 	if err != nil {
+		switch {
+		case isRequestBodyTooLarge(err) || countedBody.unreadable():
+			attempt.Discard()
+		case r.Context().Err() != nil:
+			attempt.Finish(rotatortraffic.Cancelled)
+		default:
+			attempt.Finish(upstreamOutcome(err))
+		}
 		if isRequestBodyTooLarge(err) {
 			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 			return
@@ -442,13 +482,14 @@ func (h *proxyHandler) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "upstream proxy request failed", http.StatusBadGateway)
 		return
 	}
+	attempt.Answered(resp.StatusCode)
 	defer resp.Body.Close()
 
 	copyHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
 	written, copyErr := io.Copy(w, resp.Body)
 	if written > 0 {
-		managedBytes += uint64(written)
+		managedBytes.Add(uint64(written))
 	}
 	if copyErr != nil {
 		log.Warn("rotating proxy: failed to copy response body", "rotator_id", h.rotator.ID, "error", copyErr)
@@ -457,17 +498,36 @@ func (h *proxyHandler) handleHTTP(w http.ResponseWriter, r *http.Request) {
 
 var errRequestBodyTooLarge = errors.New("request body too large")
 
+// managedTrafficReadCloser counts the bytes read from a client's request body
+// and remembers whether reading it failed. The transport reads it on its own
+// goroutine.
 type managedTrafficReadCloser struct {
 	io.ReadCloser
-	bytes *uint64
+	bytes  *atomic.Uint64
+	failed atomic.Bool
+	closed atomic.Bool
 }
 
 func (reader *managedTrafficReadCloser) Read(payload []byte) (int, error) {
 	read, err := reader.ReadCloser.Read(payload)
 	if read > 0 && reader.bytes != nil {
-		*reader.bytes += uint64(read)
+		reader.bytes.Add(uint64(read))
+	}
+	// After Close the transport has given up on the request, and a failing
+	// read says nothing about the client.
+	if err != nil && !errors.Is(err, io.EOF) && !reader.closed.Load() {
+		reader.failed.Store(true)
 	}
 	return read, err
+}
+
+func (reader *managedTrafficReadCloser) Close() error {
+	reader.closed.Store(true)
+	return reader.ReadCloser.Close()
+}
+
+func (reader *managedTrafficReadCloser) unreadable() bool {
+	return reader != nil && reader.failed.Load()
 }
 
 func loadMaxRequestBodyBytes() int {
@@ -669,19 +729,23 @@ func (h *proxyHandler) handleConnect(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	attempt := h.traffic.Begin(h.rotator.WorkspaceID, h.rotator.ID, rotatortraffic.Tunnel)
 	next, err := getNextRotatingProxyFunc(h.rotator.WorkspaceID, h.rotator.ID)
 	if err != nil {
+		attempt.Finish(selectionOutcome(err))
 		writeHijackedResponse(buf, http.StatusBadGateway, "Failed to acquire upstream proxy")
 		return
 	}
 
 	if !supportedUpstream(next.Protocol) {
+		attempt.Finish(rotatortraffic.InternalFailed)
 		writeHijackedResponse(buf, http.StatusBadGateway, "Upstream protocol not supported by rotator")
 		return
 	}
 
 	upConn, err := connectForRotator(h.connections, r.Host, next)
 	if err != nil {
+		attempt.Finish(tunnelOutcome(h.connections, err))
 		log.Warn("rotating proxy: upstream connect failed",
 			"rotator_id", h.rotator.ID,
 			"upstream_protocol", next.Protocol,
@@ -693,6 +757,7 @@ func (h *proxyHandler) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.connections.add(upConn, true) {
+		attempt.Finish(rotatortraffic.Cancelled)
 		return
 	}
 	defer h.connections.remove(upConn)
@@ -700,15 +765,18 @@ func (h *proxyHandler) handleConnect(w http.ResponseWriter, r *http.Request) {
 
 	applyConnDeadline(clientConn, handshakeTimeout)
 	if _, err := clientConn.Write([]byte(connectEstablishedResponse)); err != nil {
+		attempt.Finish(rotatortraffic.Cancelled)
 		_ = upConn.Close()
 		return
 	}
 
+	attempt.Finish(rotatortraffic.Succeeded)
 	clearConnDeadline(clientConn)
 	clearConnDeadline(upConn)
 	recordManagedTrafficFunc(h.rotator.WorkspaceID, 1, 0)
 	managedBytes := pipeConnections(clientConn, upConn)
 	recordManagedTrafficFunc(h.rotator.WorkspaceID, 0, managedBytes)
+	h.traffic.AddBytes(h.rotator.WorkspaceID, h.rotator.ID, rotatortraffic.Tunnel, managedBytes)
 }
 
 func writeHijackedResponse(buf *bufio.ReadWriter, status int, message string) {

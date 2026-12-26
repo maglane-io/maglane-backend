@@ -18,6 +18,7 @@ import (
 	"maglane/internal/config"
 	"maglane/internal/database"
 	"maglane/internal/domain"
+	"maglane/internal/rotatortraffic"
 	"maglane/internal/support"
 )
 
@@ -30,6 +31,7 @@ const (
 type Manager struct {
 	mu      sync.RWMutex
 	servers map[uint64]*proxyServer
+	traffic *rotatortraffic.Recorder
 }
 
 func NewManager() *Manager {
@@ -40,6 +42,14 @@ func NewManager() *Manager {
 
 var GlobalManager = NewManager()
 var maxSocksConcurrentConnections = loadMaxSocksConcurrentConnections()
+
+// RecordTraffic makes every listener started from now on report its requests to
+// recorder.
+func (m *Manager) RecordTraffic(recorder *rotatortraffic.Recorder) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.traffic = recorder
+}
 
 func (m *Manager) StartAll() {
 	m.Reconcile()
@@ -129,6 +139,7 @@ func (m *Manager) startServer(rotator domain.RotatingProxy) error {
 	}
 
 	server := newProxyServer(rotator)
+	server.traffic = m.traffic
 	if err := server.Start(); err != nil {
 		return err
 	}
@@ -173,6 +184,7 @@ func (m *Manager) StopAll() {
 
 type proxyServer struct {
 	connections             *rotatorConnections
+	traffic                 *rotatortraffic.Recorder
 	rotator                 domain.RotatingProxy
 	listener                net.Listener
 	httpServer              *http.Server
@@ -213,7 +225,7 @@ func (ps *proxyServer) startHTTPServer() error {
 		return err
 	}
 
-	handler := &proxyHandler{rotator: ps.rotator, connections: ps.connections}
+	handler := &proxyHandler{rotator: ps.rotator, connections: ps.connections, traffic: ps.traffic}
 	server := &http.Server{
 		Handler:           handler,
 		ReadTimeout:       30 * time.Second,
@@ -242,6 +254,7 @@ func (ps *proxyServer) startSocksServer() error {
 
 	handler := newSocksProxyHandler(ps.rotator)
 	handler.connections = ps.connections
+	handler.traffic = ps.traffic
 	ps.listener = listener
 
 	go func() {
@@ -272,7 +285,7 @@ func (ps *proxyServer) startHTTP3Server(transport string) error {
 	}
 
 	enableDatagrams := transport == support.TransportQUIC
-	handler := &proxyHandler{rotator: ps.rotator, connections: ps.connections}
+	handler := &proxyHandler{rotator: ps.rotator, connections: ps.connections, traffic: ps.traffic}
 	httpHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodConnect {
 			http.Error(w, "CONNECT is not supported for HTTP/3 rotators", http.StatusMethodNotAllowed)

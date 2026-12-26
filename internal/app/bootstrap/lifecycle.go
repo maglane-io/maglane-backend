@@ -7,6 +7,7 @@ import (
 
 	"maglane/internal/checkpace"
 	"maglane/internal/dashboard"
+	"maglane/internal/rotatortraffic"
 	"maglane/internal/searxng"
 )
 
@@ -61,6 +62,9 @@ type Runtime struct {
 	// searxng manages the opt-in SearXNG source auto-discovery plugin. It
 	// stays parked with zero overhead while disabled.
 	searxng *searxng.Service
+	// traffic holds the recorded rotating-proxy traffic. The listeners'
+	// recorder writes to it among the consumers.
+	traffic *rotatortraffic.Store
 }
 
 // Dashboards returns the process's dashboard service, nil until Setup has
@@ -70,6 +74,10 @@ func (r *Runtime) Dashboards() *dashboard.Service { return r.dashboards }
 // SearXNG returns the process's SearXNG plugin service, nil until Setup has
 // opened the database.
 func (r *Runtime) SearXNG() *searxng.Service { return r.searxng }
+
+// Traffic returns the recorded rotating-proxy traffic, nil until Setup has
+// opened the database.
+func (r *Runtime) Traffic() *rotatortraffic.Store { return r.traffic }
 
 func newRuntime(parent context.Context) *Runtime {
 	return &Runtime{

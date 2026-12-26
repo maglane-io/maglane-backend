@@ -1,6 +1,8 @@
 package dashboard
 
 import (
+	"cmp"
+	"slices"
 	"strings"
 
 	"maglane/internal/domain"
@@ -31,11 +33,13 @@ type dashboardInventorySummary struct {
 	Reputations   []dashboardReputationCount
 	TopProxy      dashboardTopReputationProxy
 	TopProxyFound bool
-	// Status and AliveByProtocol are checker evidence. The projection keeps
+	// Status, AliveByProtocol and AliveCountries are checker evidence. The projection keeps
 	// refreshing while new checker settings apply, so the caller uses them
 	// only when the workspace is not dirty.
 	Status          statusBreakdown
 	AliveByProtocol protocolBreakdown
+	// AliveCountries leaves out countries without an alive route.
+	AliveCountries []dashboardCountryCount
 }
 
 // The dashboard summaries use the same active ownership projection. Read that
@@ -47,6 +51,7 @@ func loadDashboardInventorySummary(db *gorm.DB, workspaceID uint) (dashboardInve
 		Kind    string
 		Value   string
 		Count   uint
+		Alive   uint
 		ProxyID uint64
 		IP      string
 		Port    uint
@@ -69,15 +74,15 @@ func loadDashboardInventorySummary(db *gorm.DB, workspaceID uint) (dashboardInve
 			SUM(CASE WHEN alive_socks5 THEN 1 ELSE 0 END) AS socks5
 		FROM active_inventory
 	)
-	SELECT 'country' AS kind, country AS value, COUNT(*) AS count,
+	SELECT 'country' AS kind, country AS value, COUNT(*) AS count, SUM(CASE WHEN alive THEN 1 ELSE 0 END) AS alive,
 		CAST(0 AS BIGINT) AS proxy_id, '' AS ip, CAST(0 AS BIGINT) AS port, CAST(NULL AS REAL) AS score
 	FROM active_inventory GROUP BY country
 	UNION ALL
-	SELECT 'reputation' AS kind, reputation_label AS value, COUNT(*) AS count,
+	SELECT 'reputation' AS kind, reputation_label AS value, COUNT(*) AS count, CAST(0 AS BIGINT) AS alive,
 		CAST(0 AS BIGINT) AS proxy_id, '' AS ip, CAST(0 AS BIGINT) AS port, CAST(NULL AS REAL) AS score
 	FROM active_inventory GROUP BY reputation_label
 	UNION ALL
-	SELECT 'tally' AS kind, tally.value, tally.count,
+	SELECT 'tally' AS kind, tally.value, tally.count, CAST(0 AS BIGINT) AS alive,
 		CAST(0 AS BIGINT) AS proxy_id, '' AS ip, CAST(0 AS BIGINT) AS port, CAST(NULL AS REAL) AS score
 	FROM (SELECT 'alive' AS value, alive AS count FROM tallies
 		UNION ALL SELECT 'dead', dead FROM tallies
@@ -88,7 +93,7 @@ func loadDashboardInventorySummary(db *gorm.DB, workspaceID uint) (dashboardInve
 		UNION ALL SELECT 'socks5', socks5 FROM tallies) tally
 	WHERE tally.count > 0
 	UNION ALL
-	SELECT 'top' AS kind, reputation_label AS value, CAST(0 AS BIGINT) AS count,
+	SELECT 'top' AS kind, reputation_label AS value, CAST(0 AS BIGINT) AS count, CAST(0 AS BIGINT) AS alive,
 		proxy_id, host AS ip, port, reputation_score AS score
 	FROM (SELECT proxy_id, host, port, reputation_score, reputation_label
 		FROM active_inventory WHERE reputation_score IS NOT NULL
@@ -103,6 +108,9 @@ func loadDashboardInventorySummary(db *gorm.DB, workspaceID uint) (dashboardInve
 		switch row.Kind {
 		case "country":
 			summary.Countries = append(summary.Countries, dashboardCountryCount{Country: row.Value, Count: row.Count})
+			if row.Alive > 0 {
+				summary.AliveCountries = append(summary.AliveCountries, dashboardCountryCount{Country: row.Value, Count: row.Alive})
+			}
 		case "reputation":
 			summary.Reputations = append(summary.Reputations, dashboardReputationCount{Label: row.Value, Count: row.Count})
 		case "tally":
@@ -112,6 +120,9 @@ func loadDashboardInventorySummary(db *gorm.DB, workspaceID uint) (dashboardInve
 			summary.TopProxyFound = row.ProxyID != 0
 		}
 	}
+	slices.SortFunc(summary.AliveCountries, func(a, b dashboardCountryCount) int {
+		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.Country, b.Country))
+	})
 	summary.Status = statusBreakdown{Alive: tallies["alive"], Dead: tallies["dead"], Unchecked: tallies["unchecked"]}
 	summary.AliveByProtocol = protocolBreakdown{HTTP: tallies["http"], HTTPS: tallies["https"], SOCKS4: tallies["socks4"], SOCKS5: tallies["socks5"]}
 	return summary, nil

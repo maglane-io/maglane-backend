@@ -112,6 +112,14 @@ _Avoid_: Proxy route, upstream connection
 The upstream proxy routes governed by one rotating proxy's routing policy. Its usable routes are those that currently qualify for selection.
 _Avoid_: Workspace, proxy tag, separate pool resource
 
+**Rotator traffic**:
+What happened to the requests clients sent through a rotating proxy. Every request has one outcome: Maglane got an answer or opened a tunnel, it failed, or the client left first. An answer with an error status still counts as answered, because the target or the upstream route may have sent it.
+_Avoid_: Success rate, proxy health
+
+**Failed share**:
+The part of a rotating proxy's requests for which Maglane got no answer and opened no tunnel. Requests the client gave up on are left out.
+_Avoid_: Success rate, checker success rate, uptime
+
 **Alert rule**:
 A workspace-owned threshold condition for a rotator pool or the whole workspace, with selected delivery destinations.
 _Avoid_: Alert message, individual-proxy alert

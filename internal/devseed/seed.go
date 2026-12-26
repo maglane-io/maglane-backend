@@ -251,7 +251,7 @@ func resetDevelopmentWorkspaces(tx *gorm.DB, workspaceIDs []uint, result *Develo
 		&domain.ScrapeSourceTag{}, &domain.ProxyTagAssignment{}, &domain.ProxyCheckerPlan{}, &domain.CheckerProxyChange{},
 		&domain.WorkspaceProxyFilterIndex{}, &domain.ManagedProxy{}, &domain.ProxyTag{},
 		&domain.WorkspaceScrapeSourceStat{}, &domain.WorkspaceScrapeSite{}, &domain.WorkspaceJudge{},
-		&domain.RotatingProxy{}, &domain.ProxyHistory{}, &domain.ProxySnapshot{}, &domain.WorkspaceUsagePeriod{},
+		&domain.RotatingProxy{}, &domain.RotatorTraffic{}, &domain.ProxyHistory{}, &domain.ProxySnapshot{}, &domain.WorkspaceUsagePeriod{},
 		&domain.WorkspaceSubscription{}, &domain.WorkspaceInvitation{}, &domain.WorkspaceMemberPreference{}, &domain.WorkspaceMembership{},
 	}
 	for _, model := range models {

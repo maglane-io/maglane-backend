@@ -15,7 +15,7 @@ group persistence: database platform/pg platform/schema gorm.io github.com/jackc
 # Base packages extracted from the core. They sit below it.
 group base: platform/pg platform/schema evidence
 # Feature packages. Add each new feature package here in the change that creates it.
-group features: abuseipdb account alerts blacklist dashboard devseed geolite ipgeolocation judgestore mail scrapestore searxng settings workspace
+group features: abuseipdb account alerts blacklist dashboard devseed geolite ipgeolocation judgestore mail rotatortraffic scrapestore searxng settings workspace
 
 # Base packages never import the core, a feature, transport or bootstrap.
 forbid base: core features transport bootstrap auth
@@ -25,6 +25,8 @@ forbid features: transport bootstrap auth
 # import the core.
 forbid alerts: core
 forbid workspace: core
+# rotatortraffic sits below the listeners and never imports the core.
+forbid rotatortraffic: core listeners
 # The read model sits below the core: the core calls it, some of it inside
 # the core's transactions, and it never imports the core, a feature, transport,
 # bootstrap or the checker.

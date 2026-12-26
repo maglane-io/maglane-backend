@@ -48,6 +48,7 @@ func (st *Store) build(ctx context.Context, workspaceID uint, statementConcurren
 			defer mu.Unlock()
 			inventory.CountryBreakdown, inventory.ReputationBreakdown, inventory.TopReputationProxy = inventoryParts(summary)
 			health.Status, health.AliveByProtocol = summary.Status, summary.AliveByProtocol
+			health.AliveByCountry = countryParts(summary.AliveCountries)
 			return nil
 		},
 		func(tx *gorm.DB) error {
@@ -167,10 +168,6 @@ func (st *Store) build(ctx context.Context, workspaceID uint, statementConcurren
 
 // inventoryParts maps the inventory summary exactly as the info loader does.
 func inventoryParts(summary dashboardInventorySummary) ([]countryCount, reputationBreakdown, *topReputationProxy) {
-	countries := make([]countryCount, 0, len(summary.Countries))
-	for _, row := range summary.Countries {
-		countries = append(countries, countryCount{Country: normalizeDashboardCountry(row.Country), Count: row.Count})
-	}
 	var reputations reputationBreakdown
 	for _, row := range summary.Reputations {
 		switch row.Label {
@@ -188,5 +185,13 @@ func inventoryParts(summary dashboardInventorySummary) ([]countryCount, reputati
 	if summary.TopProxyFound {
 		top = &topReputationProxy{ProxyID: summary.TopProxy.ProxyID, IP: summary.TopProxy.IP, Port: uint16(summary.TopProxy.Port), Score: summary.TopProxy.Score, Label: summary.TopProxy.Label}
 	}
-	return countries, reputations, top
+	return countryParts(summary.Countries), reputations, top
+}
+
+func countryParts(rows []dashboardCountryCount) []countryCount {
+	countries := make([]countryCount, 0, len(rows))
+	for _, row := range rows {
+		countries = append(countries, countryCount{Country: normalizeDashboardCountry(row.Country), Count: row.Count})
+	}
+	return countries
 }

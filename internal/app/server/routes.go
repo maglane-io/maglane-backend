@@ -12,6 +12,7 @@ import (
 	"maglane/internal/auth"
 	"maglane/internal/checkpace"
 	"maglane/internal/dashboard"
+	"maglane/internal/rotatortraffic"
 	"maglane/internal/searxng"
 )
 
@@ -65,9 +66,9 @@ type pacedRoutes struct {
 }
 
 // OpenRoutes serves the API on port until ctx ends. pace is the process's
-// Pacer, views its dashboard service, and discovery its SearXNG plugin service,
-// the ones bootstrap runs.
-func OpenRoutes(ctx context.Context, port int, pace *checkpace.Pacer, views *dashboard.Service, discovery *searxng.Service) error {
+// Pacer, views its dashboard service, discovery its SearXNG plugin service, and
+// traffic its rotating-proxy traffic, the ones bootstrap runs.
+func OpenRoutes(ctx context.Context, port int, pace *checkpace.Pacer, views *dashboard.Service, discovery *searxng.Service, traffic *rotatortraffic.Store) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -79,6 +80,7 @@ func OpenRoutes(ctx context.Context, port int, pace *checkpace.Pacer, views *das
 	}
 	paced := pacedRoutes{pace: pace}
 	searxngAPI := searxngRoutes{service: discovery}
+	trafficAPI := rotatorTrafficRoutes{store: traffic}
 
 	router := http.NewServeMux()
 	router.Handle("GET /healthz", withObservabilityProtection(http.HandlerFunc(healthz)))
@@ -144,6 +146,7 @@ func OpenRoutes(ctx context.Context, port int, pace *checkpace.Pacer, views *das
 
 	apiMux.Handle("GET /rotatingProxies", auth.RequireAuth(withWorkspaceViewer(http.HandlerFunc(listRotatingProxies))))
 	apiMux.Handle("GET /rotatingProxies/instances", auth.RequireAuth(withWorkspaceViewer(http.HandlerFunc(listRotatingProxyInstances))))
+	apiMux.Handle("GET /rotatingProxies/traffic", auth.RequireAuth(withWorkspaceViewer(http.HandlerFunc(trafficAPI.get))))
 	apiMux.Handle("POST /rotatingProxies", auth.RequireAuth(withWorkspaceOperator(http.HandlerFunc(createRotatingProxy))))
 	apiMux.Handle("PUT /rotatingProxies/{id}/filters", auth.RequireAuth(withWorkspaceOperator(http.HandlerFunc(replaceRotatorFilters))))
 	apiMux.Handle("DELETE /rotatingProxies/{id}", auth.RequireAuth(withWorkspaceOperator(http.HandlerFunc(deleteRotatingProxy))))

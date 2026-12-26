@@ -41,6 +41,7 @@ func DefaultMigrations() []any {
 		domain.IPGeolocationState{},
 		domain.ProxyReputation{},
 		domain.ProxyReputationRefresh{},
+		domain.ProxyReputationWindow{},
 		domain.ProxyTag{},
 		domain.ProxyTagAssignment{},
 		domain.CheckerConfig{},
@@ -50,6 +51,7 @@ func DefaultMigrations() []any {
 		domain.UserProxyFilterIndex{},
 		domain.UserScrapeSourceStat{},
 		domain.RotatingProxy{},
+		domain.RotatorTraffic{},
 		domain.ProxyHistory{},
 		domain.ProxySnapshot{},
 		domain.ProxyStatistic{},
@@ -398,6 +400,9 @@ func EnsureProxyQueryIndexSchema(db *gorm.DB) error {
 			stmts = append(stmts, `DROP INDEX IF EXISTS idx_user_proxy_filter_host_search_trgm`)
 		}
 		if db.Migrator().HasTable(&domain.ProxyReputation{}) {
+			// Proxy search reads user_proxy_filter_indexes.reputation_label;
+			// these legacy trigram indexes on low-cardinality reputation fields
+			// have no callers and force GIN updates on every reputation refresh.
 			stmts = append(stmts,
 				`DROP INDEX IF EXISTS idx_proxy_reputations_kind_search_trgm`,
 				`DROP INDEX IF EXISTS idx_proxy_reputations_label_search_trgm`,

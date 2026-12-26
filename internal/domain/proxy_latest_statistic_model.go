@@ -15,8 +15,8 @@ type ProxyLatestStatistic struct {
 	ProtocolID        int       `gorm:"primaryKey;type:smallint;index:idx_latest_proxy_workspace_protocol,priority:3"`
 	LevelID           *int      `gorm:"type:smallint"`
 	Attempt           uint8     `gorm:"type:smallint"`
-	Alive             bool   `gorm:"not null"`
-	TransportProtocol string `gorm:"size:8;not null;default:''"`
+	Alive             bool      `gorm:"not null"`
+	TransportProtocol string    `gorm:"size:8;not null;default:''"`
 
 	// ConfigKey is hydrated from checker_configs when needed; persisted as ConfigID.
 	ConfigKey string `gorm:"-"`

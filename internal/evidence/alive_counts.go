@@ -8,6 +8,9 @@ import (
 	"maglane/internal/platform/pg"
 )
 
+// AliveProxyCountByWorkspace counts each workspace's alive active routes under
+// its current checker settings. A workspace whose settings are still being
+// applied has no such count and is missing from the result.
 func AliveProxyCountByWorkspace(tx *gorm.DB, workspaceIDs []uint) (map[uint]int64, error) {
 	counts := make(map[uint]int64, len(workspaceIDs))
 	for _, workspaceID := range workspaceIDs {
@@ -53,12 +56,18 @@ FROM workspaces w
 JOIN user_proxies up ON up.workspace_id = w.id AND up.state = ?
 JOIN proxy_overall_statuses pos ON pos.proxy_id = up.proxy_id AND pos.overall_alive = TRUE
 WHERE w.id IN ? AND w.checker_generation = 0 AND NOT w.checker_dirty
-GROUP BY up.workspace_id`, workspaceIDs, workspaceIDs, domain.ManagedProxyStateActive,
-		domain.ManagedProxyStateActive, workspaceIDs).Scan(&rows).Error; err != nil {
+GROUP BY up.workspace_id
+UNION ALL
+SELECT w.id, -1 FROM workspaces w WHERE w.id IN ? AND w.checker_dirty`, workspaceIDs, workspaceIDs, domain.ManagedProxyStateActive,
+		domain.ManagedProxyStateActive, workspaceIDs, workspaceIDs).Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("proxy snapshot: aggregate alive counts: %w", err)
 	}
 
 	for _, row := range rows {
+		if row.AliveCount < 0 {
+			delete(counts, row.WorkspaceID)
+			continue
+		}
 		counts[row.WorkspaceID] = row.AliveCount
 	}
 

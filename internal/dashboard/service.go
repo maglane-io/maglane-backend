@@ -153,8 +153,12 @@ func (v View) CountryBreakdown() []dto.DashboardCountryCount {
 	if v.inventory == nil {
 		return nil
 	}
-	countries := make([]dto.DashboardCountryCount, 0, len(v.inventory.CountryBreakdown))
-	for _, row := range v.inventory.CountryBreakdown {
+	return countryCounts(v.inventory.CountryBreakdown)
+}
+
+func countryCounts(rows []countryCount) []dto.DashboardCountryCount {
+	countries := make([]dto.DashboardCountryCount, 0, len(rows))
+	for _, row := range rows {
 		countries = append(countries, dto.DashboardCountryCount{Country: row.Country, Count: row.Count})
 	}
 	return countries
@@ -187,6 +191,15 @@ func (v View) StatusBreakdown() *dto.DashboardStatusBreakdown {
 	}
 	s := v.health.Status
 	return &dto.DashboardStatusBreakdown{Alive: s.Alive, Dead: s.Dead, Unchecked: s.Unchecked}
+}
+
+// AliveByCountry counts the alive active routes per country, most first and
+// without countries that have none; nil before any health is built.
+func (v View) AliveByCountry() []dto.DashboardCountryCount {
+	if v.health == nil {
+		return nil
+	}
+	return countryCounts(v.health.AliveByCountry)
 }
 
 // AliveByProtocol counts the alive active routes per protocol; nil before any

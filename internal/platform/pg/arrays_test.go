@@ -65,3 +65,14 @@ func TestTimestamptzArrayTruncatesToMicroseconds(t *testing.T) {
 		t.Fatalf("TimestamptzArray.Value() = %s, want %s", got, want)
 	}
 }
+
+func TestNullableTimestamptzArrayKeepsNullsAndTruncates(t *testing.T) {
+	ts := time.Date(2026, 12, 26, 15, 0, 1, 123456789, time.UTC)
+	got, err := NullableTimestamptzArray{&ts, nil}.Value()
+	if want := `{"2026-12-26T15:00:01.123456Z",NULL}`; err != nil || got != want {
+		t.Fatalf("NullableTimestamptzArray.Value() = %v, %v, want %s", got, err, want)
+	}
+	if got, err := (NullableTimestamptzArray{}).Value(); err != nil || got != "{}" {
+		t.Fatalf("empty NullableTimestamptzArray = %v, %v", got, err)
+	}
+}

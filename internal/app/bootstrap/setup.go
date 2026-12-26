@@ -31,6 +31,7 @@ import (
 	"maglane/internal/mail"
 	"maglane/internal/readmodel"
 	"maglane/internal/rotatingproxy"
+	"maglane/internal/rotatortraffic"
 	"maglane/internal/scrapestore"
 	"maglane/internal/searxng"
 	"maglane/internal/support"
@@ -92,6 +93,7 @@ func (running *Runtime) setup(ctx context.Context) error {
 	}
 	running.dashboards = dashboard.NewService(db, dashboard.ConfigFromEnv())
 	running.producers.start(running.dashboards.Run)
+	running.traffic = rotatortraffic.NewStore(db)
 	running.searxng = searxng.NewService(db, searxng.ServiceOptions{
 		Prober: searxng.NewHTTPProber(searxng.HTTPProberOptions{
 			CheckRobots: func(ctx context.Context, targetURL string, timeout time.Duration) (bool, bool, error) {
@@ -218,6 +220,9 @@ func (running *Runtime) setup(ctx context.Context) error {
 	running.readModels.start(readmodel.StartReadModelRefreshRoutine)
 	running.consumers.start(jobruntime.StartProxyStatisticsRoutine)
 	running.consumers.start(jobruntime.StartWorkspaceUsageRoutine)
+	trafficRecorder := rotatortraffic.NewRecorder(running.traffic)
+	running.consumers.start(trafficRecorder.Run)
+	rotatingproxy.GlobalManager.RecordTraffic(trafficRecorder)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -241,6 +246,7 @@ func (running *Runtime) setup(ctx context.Context) error {
 		judges.StartJudgeRoutine,
 		jobruntime.StartProxyStatisticsRetentionRoutine,
 		jobruntime.StartProxyTimelineRetentionRoutine,
+		running.traffic.RunMaintenance,
 		jobruntime.StartProxyHistoryRoutine,
 		jobruntime.StartProxySnapshotRoutine,
 		geolite.StartProxyGeoRefreshRoutine,
