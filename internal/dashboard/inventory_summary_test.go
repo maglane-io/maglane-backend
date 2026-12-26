@@ -77,6 +77,10 @@ func TestDashboardInventorySummarySemantics(t *testing.T) {
 			if !reflect.DeepEqual(got.Countries, wantCountries) {
 				t.Fatalf("country counts/order=%v want=%v", got.Countries, wantCountries)
 			}
+			// Routes 10 and 11 are alive in DE. FR has a dead and an unchecked one.
+			if want := []dashboardCountryCount{{"DE", 2}}; !reflect.DeepEqual(got.AliveCountries, want) {
+				t.Fatalf("alive countries=%v want=%v", got.AliveCountries, want)
+			}
 			labels := make(map[string]uint)
 			for _, row := range got.Reputations {
 				labels[row.Label] = row.Count

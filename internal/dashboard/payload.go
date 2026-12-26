@@ -14,8 +14,9 @@ import (
 // releases with different formats build separate rows instead of misreading
 // each other's. Version 2 moved the health parts out of the payload into
 // their own column, which outlives builds that cannot compute them. Version 3
-// added the status and protocol counts to the health parts.
-const payloadVersion int16 = 3
+// added the status and protocol counts to the health parts, and version 4 the
+// alive counts per country.
+const payloadVersion int16 = 4
 
 const (
 	// recentCandidateLimit is how many recent-check candidates a build keeps,
@@ -69,6 +70,7 @@ type healthPart struct {
 	AliveCount        int64                   `json:"alive_count"`
 	Status            statusBreakdown         `json:"status"`
 	AliveByProtocol   protocolBreakdown       `json:"alive_by_protocol"`
+	AliveByCountry    []countryCount          `json:"alive_by_country"`
 	JudgeValidProxies []judgeCount            `json:"judge_valid_proxies"`
 	RecentCandidates  []recentCandidate       `json:"recent_candidates"`
 	Fastest           []dto.ProxyFastestAlive `json:"fastest"`

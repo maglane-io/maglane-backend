@@ -82,7 +82,7 @@ func TestDashboardViewResolvesOncePerRequestPostgres(t *testing.T) {
 		b: dashboardView { status proxyCount }
 		c: dashboardView { recentProxyChecks(limit: 3) { id } fastestAliveProxies(limit: 3) { id } }
 		month: aliveHistory(days: 30) { count recordedAt }
-		b2: dashboardView { statusBreakdown { alive dead unchecked } aliveByProtocol { http https socks4 socks5 } }
+		b2: dashboardView { statusBreakdown { alive dead unchecked } aliveByProtocol { http https socks4 socks5 } aliveByCountry { country count } }
 		d: dashboardView { checkerSettingsPending healthOutdated healthCollectedAt collectedAt }
 	} }`)
 	if got := reads.take(); got != 1 {
@@ -110,6 +110,9 @@ func TestDashboardViewResolvesOncePerRequestPostgres(t *testing.T) {
 	}
 	if protocols, ok := b2["aliveByProtocol"].(map[string]interface{}); !ok || protocols["http"] != float64(0) {
 		t.Fatalf("protocol counts of an empty workspace: %+v", b2)
+	}
+	if countries, ok := b2["aliveByCountry"].([]interface{}); !ok || len(countries) != 0 {
+		t.Fatalf("alive countries of an empty workspace: %#v", b2["aliveByCountry"])
 	}
 	for _, list := range []string{"recentProxyChecks", "fastestAliveProxies"} {
 		if entries, ok := viewer["c"].(map[string]interface{})[list].([]interface{}); !ok || len(entries) != 0 {
