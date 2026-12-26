@@ -626,13 +626,13 @@ evidence AS MATERIALIZED (
 		OFFSET 0
 	) pls ON TRUE
 	LEFT JOIN LATERAL (
-		SELECT cp.config_key FROM proxy_checker_plans cp
+		SELECT cp.config_id FROM proxy_checker_plans cp
 		WHERE cp.workspace_id = s.workspace_id AND cp.proxy_id = s.proxy_id AND cp.protocol_id = pls.protocol_id
 		OFFSET 0
 	) cp ON TRUE
 	WHERE w.checker_generation = 0
-		OR (w.checker_generation > 0 AND pls.config_key = COALESCE(cp.config_key,
-			CASE pls.protocol_id WHEN 1 THEN w.checker_http_key WHEN 2 THEN w.checker_https_key WHEN 3 THEN w.checker_socks4_key WHEN 4 THEN w.checker_socks5_key ELSE '' END) AND pls.config_key <> '')
+		OR (w.checker_generation > 0 AND pls.config_id = COALESCE(cp.config_id,
+			CASE pls.protocol_id WHEN 1 THEN w.checker_http_config_id WHEN 2 THEN w.checker_https_config_id WHEN 3 THEN w.checker_socks4_config_id WHEN 4 THEN w.checker_socks5_config_id ELSE 0 END) AND pls.config_id > 0)
 ),
 latest AS (
 	SELECT checking_workspace_id, proxy_id, level_id, response_time, attempt, checked_at
@@ -653,11 +653,11 @@ health AS (
 	SELECT
 		pls.checking_workspace_id,
 		pls.proxy_id,
-		ROUND(100.0 * AVG(CASE WHEN pls.alive THEN 1 ELSE 0 END)::numeric, 1) AS health_overall,
-		MAX(CASE WHEN LOWER(proto.name) = 'http' THEN CASE WHEN pls.alive THEN 100.0 ELSE 0.0 END END) AS health_http,
-		MAX(CASE WHEN LOWER(proto.name) = 'https' THEN CASE WHEN pls.alive THEN 100.0 ELSE 0.0 END END) AS health_https,
-		MAX(CASE WHEN LOWER(proto.name) = 'socks4' THEN CASE WHEN pls.alive THEN 100.0 ELSE 0.0 END END) AS health_socks4,
-		MAX(CASE WHEN LOWER(proto.name) = 'socks5' THEN CASE WHEN pls.alive THEN 100.0 ELSE 0.0 END END) AS health_socks5,
+		ROUND(100.0 * AVG(CASE WHEN pls.alive THEN 1 ELSE 0 END)::numeric, 1)::real AS health_overall,
+		MAX(CASE WHEN LOWER(proto.name) = 'http' THEN CASE WHEN pls.alive THEN 100.0 ELSE 0.0 END END)::real AS health_http,
+		MAX(CASE WHEN LOWER(proto.name) = 'https' THEN CASE WHEN pls.alive THEN 100.0 ELSE 0.0 END END)::real AS health_https,
+		MAX(CASE WHEN LOWER(proto.name) = 'socks4' THEN CASE WHEN pls.alive THEN 100.0 ELSE 0.0 END END)::real AS health_socks4,
+		MAX(CASE WHEN LOWER(proto.name) = 'socks5' THEN CASE WHEN pls.alive THEN 100.0 ELSE 0.0 END END)::real AS health_socks5,
 		BOOL_OR(pls.alive AND LOWER(proto.name) = 'http') AS alive_http,
 		BOOL_OR(pls.alive AND LOWER(proto.name) = 'https') AS alive_https,
 		BOOL_OR(pls.alive AND LOWER(proto.name) = 'socks4') AS alive_socks4,
@@ -676,15 +676,12 @@ rows AS (
 		p.ip_address,
 		p.port,
 		COALESCE(NULLIF(TRIM(p.country), ''), 'N/A') AS country,
-		LOWER(COALESCE(NULLIF(TRIM(p.country), ''), 'n/a')) AS country_key,
 		COALESCE(NULLIF(TRIM(p.estimated_type), ''), 'N/A') AS estimated_type,
-		LOWER(COALESCE(NULLIF(TRIM(p.estimated_type), ''), 'n/a')) AS type_key,
 		COALESCE(al.name, 'N/A') AS anonymity_level,
-		LOWER(COALESCE(al.name, 'n/a')) AS anonymity_key,
 		COALESCE(health.health_overall, 0) > 0 AS alive,
 		COALESCE(latest.checked_at, '0001-01-01 00:00:00'::timestamp) AS latest_check,
 		COALESCE(latest.response_time, 0) AS response_time,
-		COALESCE(latest.attempt, 0) AS attempt,
+		COALESCE(latest.attempt, 0)::smallint AS attempt,
 		health.health_overall,
 		health.health_http,
 		health.health_https,
@@ -695,7 +692,7 @@ rows AS (
 		COALESCE(health.alive_socks4, FALSE) AS alive_socks4,
 		COALESCE(health.alive_socks5, FALSE) AS alive_socks5,
 		LOWER(COALESCE(NULLIF(p.reputation_label, ''), 'unknown')) AS reputation_label,
-		p.reputation_score
+		p.reputation_score::real AS reputation_score
 	FROM scope up
 	JOIN metadata p ON p.id = up.proxy_id
 	LEFT JOIN latest ON latest.proxy_id = p.id AND latest.checking_workspace_id = up.workspace_id
@@ -704,19 +701,19 @@ rows AS (
 )
 INSERT INTO user_proxy_filter_indexes (
 	workspace_id, proxy_id, state, pause_reason, host, ip_address, port,
-	country, country_key, estimated_type, type_key, anonymity_level, anonymity_key,
+	country, estimated_type, anonymity_level,
 	alive, latest_check, response_time, attempt,
 	health_overall, health_http, health_https, health_socks4, health_socks5,
 	alive_http, alive_https, alive_socks4, alive_socks5,
-	reputation_label, reputation_score, created_at, updated_at
+	reputation_label, reputation_score, updated_at
 )
 SELECT
 	workspace_id, proxy_id, state, pause_reason, host, ip_address, port,
-	country, country_key, estimated_type, type_key, anonymity_level, anonymity_key,
+	country, estimated_type, anonymity_level,
 	alive, latest_check, response_time, attempt,
 	health_overall, health_http, health_https, health_socks4, health_socks5,
 	alive_http, alive_https, alive_socks4, alive_socks5,
-	reputation_label, reputation_score, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+	reputation_label, reputation_score, CURRENT_TIMESTAMP
 FROM rows
 WHERE NOT EXISTS (
 	SELECT 1 FROM user_proxy_filter_indexes existing
@@ -724,8 +721,7 @@ WHERE NOT EXISTS (
 		AND ROW(
 			existing.state, existing.pause_reason, existing.host,
 			existing.ip_address, existing.port, existing.country,
-			existing.country_key, existing.estimated_type, existing.type_key,
-			existing.anonymity_level, existing.anonymity_key, existing.alive,
+			existing.estimated_type, existing.anonymity_level, existing.alive,
 			existing.latest_check, existing.response_time, existing.attempt,
 			existing.health_overall, existing.health_http, existing.health_https,
 			existing.health_socks4, existing.health_socks5, existing.alive_http,
@@ -734,8 +730,7 @@ WHERE NOT EXISTS (
 		) IS NOT DISTINCT FROM ROW(
 			rows.state, rows.pause_reason, rows.host,
 			rows.ip_address, rows.port, rows.country,
-			rows.country_key, rows.estimated_type, rows.type_key,
-			rows.anonymity_level, rows.anonymity_key, rows.alive,
+			rows.estimated_type, rows.anonymity_level, rows.alive,
 			rows.latest_check, rows.response_time, rows.attempt,
 			rows.health_overall, rows.health_http, rows.health_https,
 			rows.health_socks4, rows.health_socks5, rows.alive_http,
@@ -751,11 +746,8 @@ ON CONFLICT (workspace_id, proxy_id) DO UPDATE SET
 	ip_address = EXCLUDED.ip_address,
 	port = EXCLUDED.port,
 	country = EXCLUDED.country,
-	country_key = EXCLUDED.country_key,
 	estimated_type = EXCLUDED.estimated_type,
-	type_key = EXCLUDED.type_key,
 	anonymity_level = EXCLUDED.anonymity_level,
-	anonymity_key = EXCLUDED.anonymity_key,
 	alive = EXCLUDED.alive,
 	latest_check = EXCLUDED.latest_check,
 	response_time = EXCLUDED.response_time,
@@ -774,8 +766,8 @@ ON CONFLICT (workspace_id, proxy_id) DO UPDATE SET
 	updated_at = CURRENT_TIMESTAMP
 WHERE ROW(
 		user_proxy_filter_indexes.state, user_proxy_filter_indexes.pause_reason, user_proxy_filter_indexes.host, user_proxy_filter_indexes.ip_address,
-		user_proxy_filter_indexes.port, user_proxy_filter_indexes.country, user_proxy_filter_indexes.country_key, user_proxy_filter_indexes.estimated_type,
-		user_proxy_filter_indexes.type_key, user_proxy_filter_indexes.anonymity_level, user_proxy_filter_indexes.anonymity_key, user_proxy_filter_indexes.alive,
+		user_proxy_filter_indexes.port, user_proxy_filter_indexes.country, user_proxy_filter_indexes.estimated_type,
+		user_proxy_filter_indexes.anonymity_level, user_proxy_filter_indexes.alive,
 		user_proxy_filter_indexes.latest_check, user_proxy_filter_indexes.response_time, user_proxy_filter_indexes.attempt, user_proxy_filter_indexes.health_overall,
 		user_proxy_filter_indexes.health_http, user_proxy_filter_indexes.health_https, user_proxy_filter_indexes.health_socks4, user_proxy_filter_indexes.health_socks5,
 		user_proxy_filter_indexes.alive_http, user_proxy_filter_indexes.alive_https, user_proxy_filter_indexes.alive_socks4, user_proxy_filter_indexes.alive_socks5,
@@ -783,8 +775,8 @@ WHERE ROW(
 	)
 	IS DISTINCT FROM ROW(
 		EXCLUDED.state, EXCLUDED.pause_reason, EXCLUDED.host, EXCLUDED.ip_address,
-		EXCLUDED.port, EXCLUDED.country, EXCLUDED.country_key, EXCLUDED.estimated_type,
-		EXCLUDED.type_key, EXCLUDED.anonymity_level, EXCLUDED.anonymity_key, EXCLUDED.alive,
+		EXCLUDED.port, EXCLUDED.country, EXCLUDED.estimated_type,
+		EXCLUDED.anonymity_level, EXCLUDED.alive,
 		EXCLUDED.latest_check, EXCLUDED.response_time, EXCLUDED.attempt, EXCLUDED.health_overall,
 		EXCLUDED.health_http, EXCLUDED.health_https, EXCLUDED.health_socks4, EXCLUDED.health_socks5,
 		EXCLUDED.alive_http, EXCLUDED.alive_https, EXCLUDED.alive_socks4, EXCLUDED.alive_socks5,

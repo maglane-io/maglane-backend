@@ -243,11 +243,12 @@ func TestRotatorRouteAlertsRespectDistinctFilters(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	w := domain.Workspace{Name: "Alert pools", CheckerGeneration: 1, CheckerHTTPKey: "current"}
 	alertMust(t, db.Create(&w).Error)
+	ensureTestWorkspaceConfigIDs(t, db, &w)
 	alertMust(t, db.Create(&domain.Protocol{ID: 1, Name: "http"}).Error)
 	p := domain.Proxy{IP: "192.0.2.1", Port: 8080}
 	alertMust(t, db.Create(&p).Error)
 	alertMust(t, db.Create(&domain.ManagedProxy{WorkspaceID: w.ID, ProxyID: p.ID}).Error)
-	alertMust(t, db.Create(&domain.ProxyLatestStatistic{WorkspaceID: w.ID, ProxyID: p.ID, ProtocolID: 1, TransportProtocol: "tcp", ConfigKey: "current", CheckedAt: now, StatisticID: 1, Alive: true}).Error)
+	alertMust(t, db.Create(&domain.ProxyLatestStatistic{WorkspaceID: w.ID, ProxyID: p.ID, ProtocolID: 1, TransportProtocol: "tcp", ConfigID: w.CheckerHTTPConfigID, ConfigKey: "current", CheckedAt: now, StatisticID: 1, Alive: true}).Error)
 	for i, port := range []int{8080, 3128} {
 		r := domain.RotatingProxy{WorkspaceID: w.ID, Name: []string{"matching", "excluded"}[i], ProtocolID: 1, ListenPort: uint16(19001 + i), Filters: dto.RotatorFilters{Ports: []int{port}}}
 		alertMust(t, db.Create(&r).Error)

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"maglane/internal/api/dto"
+	"maglane/internal/domain"
 )
 
 // payloadVersion is the format of the stored payload and health columns. A
@@ -159,7 +160,8 @@ func (h *healthPart) fastestAlive(limit int) []dto.ProxyFastestAlive {
 }
 
 // encodeSnapshot encodes a build's inventory payload and, when it computed
-// them, its health parts. Together they are at most maxPayloadBytes.
+// them, its health parts. Together they are at most maxPayloadBytes before
+// lossless deflate compression.
 func encodeSnapshot(value payload, health *healthPart) ([]byte, []byte, error) {
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -174,6 +176,10 @@ func encodeSnapshot(value payload, health *healthPart) ([]byte, []byte, error) {
 	if size := len(encoded) + len(encodedHealth); size > maxPayloadBytes {
 		return nil, nil, fmt.Errorf("dashboard: payload of %d bytes exceeds the %d byte limit", size, maxPayloadBytes)
 	}
+	encoded = domain.CompressBytes(encoded)
+	if encodedHealth != nil {
+		encodedHealth = domain.CompressBytes(encodedHealth)
+	}
 	return encoded, encodedHealth, nil
 }
 
@@ -181,8 +187,12 @@ func decodePayload(encoded []byte) (*payload, error) {
 	if len(encoded) == 0 {
 		return nil, nil
 	}
+	raw, err := domain.DecompressBytes(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("dashboard: decompress snapshot payload: %w", err)
+	}
 	var value payload
-	if err := json.Unmarshal(encoded, &value); err != nil {
+	if err := json.Unmarshal(raw, &value); err != nil {
 		return nil, fmt.Errorf("dashboard: decode snapshot payload: %w", err)
 	}
 	return &value, nil
@@ -192,8 +202,12 @@ func decodeHealth(encoded []byte) (*healthPart, error) {
 	if len(encoded) == 0 {
 		return nil, nil
 	}
+	raw, err := domain.DecompressBytes(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("dashboard: decompress snapshot health: %w", err)
+	}
 	var value healthPart
-	if err := json.Unmarshal(encoded, &value); err != nil {
+	if err := json.Unmarshal(raw, &value); err != nil {
 		return nil, fmt.Errorf("dashboard: decode snapshot health: %w", err)
 	}
 	return &value, nil

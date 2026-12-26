@@ -42,6 +42,7 @@ func boundaryFixture(t *testing.T, routes int) (*gorm.DB, domain.Workspace, []ui
 	if err := db.Create(&workspace).Error; err != nil {
 		t.Fatal(err)
 	}
+	ensureTestWorkspaceConfigIDs(t, db, &workspace)
 	if err := db.Exec(`INSERT INTO proxies (id,host,port,country,estimated_type)
 SELECT n,'192.0.2.' || n%250,8080,'','' FROM generate_series(1,?::bigint) n`, routes).Error; err != nil {
 		t.Fatal(err)
@@ -70,10 +71,10 @@ SELECT n,'192.0.2.' || n%250,8080,'','' FROM generate_series(1,?::bigint) n`, ro
 // in key order, as ingestion does before it projects them.
 func setBoundaryEvidence(t *testing.T, handle *gorm.DB, workspace domain.Workspace, ids []uint64, alive bool, at time.Time) {
 	t.Helper()
-	if err := handle.Exec(`INSERT INTO proxy_latest_statistics (workspace_id,config_key,proxy_id,protocol_id,alive,statistic_id,checked_at)
+	if err := handle.Exec(`INSERT INTO proxy_latest_statistics (workspace_id,config_id,proxy_id,protocol_id,alive,statistic_id,checked_at)
 SELECT ?,?,id,1,?,id,? FROM unnest(?::bigint[]) id ORDER BY id
-ON CONFLICT (workspace_id,config_key,proxy_id,protocol_id) DO UPDATE SET alive=EXCLUDED.alive, checked_at=EXCLUDED.checked_at`,
-		workspace.ID, workspace.CheckerHTTPKey, alive, at, pgArray(ids)).Error; err != nil {
+ON CONFLICT (workspace_id,config_id,proxy_id,protocol_id) DO UPDATE SET alive=EXCLUDED.alive, checked_at=EXCLUDED.checked_at`,
+		workspace.ID, workspace.CheckerHTTPConfigID, alive, at, pgArray(ids)).Error; err != nil {
 		t.Fatal(err)
 	}
 }

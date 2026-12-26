@@ -40,9 +40,7 @@ func assertProxyStatisticHoursGroupWorkspaceVerdicts(t *testing.T, db *gorm.DB) 
 		stat(hour.Add(80*time.Minute), true, 3000,
 			domain.WorkspaceCheckEvidence{WorkspaceID: b.ID, Alive: true}),
 	}
-	if err := db.Create(&rows).Error; err != nil {
-		t.Fatal(err)
-	}
+	createTestProxyStatistics(t, db, rows)
 
 	got, err := getProxyStatisticHoursWithDB(db, a.ID, proxy.ID, hour)
 	if err != nil {

@@ -332,10 +332,14 @@ func TestReadModelSubprefixConcurrentInvalidationsAndOwnershipPostgres(t *testin
 	if err := db.Create(&newOwner).Error; err != nil {
 		t.Fatal(err)
 	}
+	newCfgID := ensureReadModelConfigID(t, db, newOwner.ID, newOwner.CheckerHTTPKey)
+	if err := db.Model(&newOwner).Update("checker_http_config_id", newCfgID).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Create(&domain.ManagedProxy{WorkspaceID: newOwner.ID, ProxyID: proxyID, State: domain.ManagedProxyStatePaused, PauseReason: domain.ManagedProxyPauseReasonManual}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&domain.ProxyLatestStatistic{WorkspaceID: newOwner.ID, ConfigKey: newOwner.CheckerHTTPKey, ProxyID: proxyID, ProtocolID: 1, Alive: true, CheckedAt: time.Now().UTC(), StatisticID: 20}).Error; err != nil {
+	if err := db.Create(&domain.ProxyLatestStatistic{WorkspaceID: newOwner.ID, ConfigID: newCfgID, ConfigKey: newOwner.CheckerHTTPKey, ProxyID: proxyID, ProtocolID: 1, Alive: true, CheckedAt: time.Now().UTC(), StatisticID: 20}).Error; err != nil {
 		t.Fatal(err)
 	}
 	select {

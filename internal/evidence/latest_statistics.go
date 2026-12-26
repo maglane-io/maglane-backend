@@ -10,10 +10,10 @@ import (
 // other workspaces before ownership and sparse-override joins.
 const workspaceLatestStatisticsKeySQL = `
  AND NOT w.checker_dirty
- AND (w.checker_generation = 0 OR (w.checker_generation > 0 AND pls.config_key <> ''
- AND pls.config_key = COALESCE(cp.config_key,
- CASE pls.protocol_id WHEN 1 THEN w.checker_http_key WHEN 2 THEN w.checker_https_key
- WHEN 3 THEN w.checker_socks4_key WHEN 4 THEN w.checker_socks5_key ELSE '' END)))
+ AND (w.checker_generation = 0 OR (w.checker_generation > 0 AND pls.config_id <> 0
+ AND pls.config_id = COALESCE(cp.config_id,
+ CASE pls.protocol_id WHEN 1 THEN w.checker_http_config_id WHEN 2 THEN w.checker_https_config_id
+ WHEN 3 THEN w.checker_socks4_config_id WHEN 4 THEN w.checker_socks5_config_id ELSE 0 END)))
 `
 
 const workspaceLatestStatisticsSQL = `
@@ -65,8 +65,8 @@ JOIN user_proxies up ON up.proxy_id = pls.proxy_id
 JOIN workspaces w ON w.id = up.workspace_id
 LEFT JOIN proxy_checker_plans cp ON cp.workspace_id = up.workspace_id AND cp.proxy_id = pls.proxy_id AND cp.protocol_id = pls.protocol_id
 WHERE NOT w.checker_dirty AND ((w.checker_generation = 0 AND pls.workspace_id = 0)
-OR (w.checker_generation > 0 AND pls.workspace_id = up.workspace_id AND pls.config_key = COALESCE(cp.config_key,
-CASE pls.protocol_id WHEN 1 THEN w.checker_http_key WHEN 2 THEN w.checker_https_key WHEN 3 THEN w.checker_socks4_key WHEN 4 THEN w.checker_socks5_key ELSE '' END) AND pls.config_key <> ''))
+OR (w.checker_generation > 0 AND pls.workspace_id = up.workspace_id AND pls.config_id = COALESCE(cp.config_id,
+CASE pls.protocol_id WHEN 1 THEN w.checker_http_config_id WHEN 2 THEN w.checker_https_config_id WHEN 3 THEN w.checker_socks4_config_id WHEN 4 THEN w.checker_socks5_config_id ELSE 0 END) AND pls.config_id <> 0))
 `
 
 func CurrentLatestStatistics(tx *gorm.DB, workspaceID uint) *gorm.DB {
@@ -119,14 +119,14 @@ SELECT
 	c.workspace_id,
 	c.proxy_id,
 	BOOL_OR(pls.alive) FILTER (
-		WHERE pls.config_key <> ''
-		  AND pls.config_key = COALESCE(cp.config_key,
+		WHERE pls.config_id <> 0
+		  AND pls.config_id = COALESCE(cp.config_id,
 			CASE pls.protocol_id
-				WHEN 1 THEN w.checker_http_key
-				WHEN 2 THEN w.checker_https_key
-				WHEN 3 THEN w.checker_socks4_key
-				WHEN 4 THEN w.checker_socks5_key
-				ELSE ''
+				WHEN 1 THEN w.checker_http_config_id
+				WHEN 2 THEN w.checker_https_config_id
+				WHEN 3 THEN w.checker_socks4_config_id
+				WHEN 4 THEN w.checker_socks5_config_id
+				ELSE 0
 			END)
 	) AS overall_alive
 FROM ` + candidatesCTE + ` c
@@ -144,7 +144,7 @@ GROUP BY c.workspace_id, c.proxy_id`
 // Placeholders: workspaceID, <scopeArgs...>, isAlive, isAlive.
 func WorkspaceProxyIDsByOverallStatusSQL(scopeSQL string) string {
 	return `WITH ws AS MATERIALIZED (
-	SELECT id, checker_generation, checker_http_key, checker_https_key, checker_socks4_key, checker_socks5_key
+	SELECT id, checker_generation, checker_http_config_id, checker_https_config_id, checker_socks4_config_id, checker_socks5_config_id
 	FROM workspaces
 	WHERE id = ? AND NOT checker_dirty
 ),
@@ -163,14 +163,14 @@ JOIN scoped s ON TRUE
 JOIN proxy_latest_statistics pls ON pls.workspace_id = w.id AND pls.proxy_id = s.proxy_id
 LEFT JOIN proxy_checker_plans cp ON cp.workspace_id = w.id AND cp.proxy_id = s.proxy_id AND cp.protocol_id = pls.protocol_id
 WHERE w.checker_generation > 0
-  AND pls.config_key <> ''
-  AND pls.config_key = COALESCE(cp.config_key,
+  AND pls.config_id <> 0
+  AND pls.config_id = COALESCE(cp.config_id,
 	CASE pls.protocol_id
-		WHEN 1 THEN w.checker_http_key
-		WHEN 2 THEN w.checker_https_key
-		WHEN 3 THEN w.checker_socks4_key
-		WHEN 4 THEN w.checker_socks5_key
-		ELSE ''
+		WHEN 1 THEN w.checker_http_config_id
+		WHEN 2 THEN w.checker_https_config_id
+		WHEN 3 THEN w.checker_socks4_config_id
+		WHEN 4 THEN w.checker_socks5_config_id
+		ELSE 0
 	END)
 GROUP BY s.proxy_id
 HAVING BOOL_OR(pls.alive) = ?

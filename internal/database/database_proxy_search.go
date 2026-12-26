@@ -97,28 +97,44 @@ func buildProxySearchIDQuery(workspaceID uint, filterQuery *gorm.DB, lowerSearch
 		query = query.Where("ufi.proxy_id IN (?)", filterQuery)
 	}
 
-	query = applyProxySearchQuery(query, lowerSearch)
-	return query.Group("ufi.proxy_id")
+	return applyProxySearchQueryForWorkspace(query, workspaceID, lowerSearch)
 }
 
 func buildProxyIPSearchIDQuery(workspaceID uint, filterQuery *gorm.DB, network, fallbackPrefix, lowerSearch string, exact bool) *gorm.DB {
-	query := pg.DB.Table("user_proxy_filter_indexes ufi").
-		Select("ufi.proxy_id AS id").
-		Where("ufi.workspace_id = ?", workspaceID)
 	tagPattern := "%" + strings.ToLower(strings.TrimSpace(lowerSearch)) + "%"
 	if pg.IsPostgresDialect(pg.DB) {
-		query = query.Where("(ufi.ip_address <<= ?::cidr OR "+proxyTagSearchExistsSQL+")", network, tagPattern)
-	} else if exact {
-		query = query.Where("(ufi.ip_address = ? OR "+proxyTagSearchExistsSQL+")", fallbackPrefix, tagPattern)
+		ipBranch := pg.DB.Table("proxies p").
+			Select("ufi.proxy_id AS id").
+			Joins("JOIN user_proxy_filter_indexes ufi ON ufi.workspace_id = ? AND ufi.proxy_id = p.id", workspaceID).
+			Where("p.ip_address <<= ?::cidr", network)
+		tagBranch := pg.DB.Table("proxy_tags pt").
+			Select("ufi.proxy_id AS id").
+			Joins("JOIN proxy_tag_assignments pta ON pta.workspace_id = pt.workspace_id AND pta.proxy_tag_id = pt.id").
+			Joins("JOIN user_proxy_filter_indexes ufi ON ufi.workspace_id = pta.workspace_id AND ufi.proxy_id = pta.proxy_id").
+			Where("pt.workspace_id = ? AND pt.name_key LIKE ?", workspaceID, tagPattern)
+		query := pg.DB.Table("((?) UNION (?)) AS ip_matched", ipBranch, tagBranch).
+			Select("ip_matched.id AS id")
+		if filterQuery != nil {
+			query = query.Where("ip_matched.id IN (?)", filterQuery)
+		}
+		return query
+	}
+
+	query := pg.DB.Table("user_proxy_filter_indexes ufi").
+		Select("ufi.proxy_id AS id").
+		Joins("JOIN proxies p ON p.id = ufi.proxy_id").
+		Where("ufi.workspace_id = ?", workspaceID)
+	if exact {
+		query = query.Where("(p.ip_address = ? OR "+proxyTagSearchExistsSQL+")", fallbackPrefix, tagPattern)
 	} else {
-		query = query.Where("(ufi.ip_address LIKE ? OR "+proxyTagSearchExistsSQL+")", fallbackPrefix+"%", tagPattern)
+		query = query.Where("(p.ip_address LIKE ? OR "+proxyTagSearchExistsSQL+")", fallbackPrefix+"%", tagPattern)
 	}
 
 	if filterQuery != nil {
 		query = query.Where("ufi.proxy_id IN (?)", filterQuery)
 	}
 
-	return query.Group("ufi.proxy_id")
+	return query
 }
 
 func applyProxySearchQuery(query *gorm.DB, lowerSearch string) *gorm.DB {
@@ -129,6 +145,56 @@ func applyProxySearchQuery(query *gorm.DB, lowerSearch string) *gorm.DB {
 	return query.Where(whereSQL, args...)
 }
 
+func applyProxySearchQueryForWorkspace(query *gorm.DB, workspaceID uint, lowerSearch string) *gorm.DB {
+	if pg.IsPostgresDialect(query) && !strings.ContainsRune(lowerSearch, '\x1f') {
+		whereSQL, args := buildProxySearchPredicatePostgres(workspaceID, lowerSearch)
+		if whereSQL == "" || len(args) == 0 {
+			return query
+		}
+		return query.Where(whereSQL, args...)
+	}
+	return applyProxySearchQuery(query, lowerSearch)
+}
+
+func buildProxySearchPredicatePostgres(workspaceID uint, lowerSearch string) (string, []interface{}) {
+	lowerSearch = strings.ToLower(strings.TrimSpace(lowerSearch))
+	if lowerSearch == "" {
+		return "", nil
+	}
+
+	pattern := "%" + lowerSearch + "%"
+	// Fold all searched text columns into one LOWER(...) + LIKE check per row
+	// (using ASCII unit separator so cross-column matches cannot occur) and use
+	// an uncorrelated tag subquery so PostgreSQL hashes matching tag proxy IDs once.
+	conditions := []string{
+		"LOWER(COALESCE(ufi.host, '') || E'\\x1f' || ufi.estimated_type || E'\\x1f' || ufi.country || E'\\x1f' || ufi.anonymity_level || E'\\x1f' || ufi.reputation_label) LIKE ?",
+		"ufi.proxy_id IN (SELECT pta.proxy_id FROM proxy_tag_assignments pta JOIN proxy_tags pt ON pt.id = pta.proxy_tag_id AND pt.workspace_id = pta.workspace_id WHERE pta.workspace_id = ? AND pt.name_key LIKE ?)",
+	}
+	args := []interface{}{
+		pattern,
+		workspaceID,
+		pattern,
+	}
+
+	switch lowerSearch {
+	case "alive":
+		conditions = append(conditions, "ufi.alive = ?")
+		args = append(args, true)
+	case "dead":
+		conditions = append(conditions, "ufi.alive = ?")
+		args = append(args, false)
+	}
+
+	if numericValue, err := strconv.ParseUint(lowerSearch, 10, 16); err == nil {
+		conditions = append(conditions, "ufi.port = ?")
+		args = append(args, uint16(numericValue))
+		conditions = append(conditions, "ufi.response_time = ?")
+		args = append(args, uint16(numericValue))
+	}
+
+	return "(" + strings.Join(conditions, " OR ") + ")", args
+}
+
 func buildProxySearchPredicate(lowerSearch string) (string, []interface{}) {
 	lowerSearch = strings.ToLower(strings.TrimSpace(lowerSearch))
 	if lowerSearch == "" {
@@ -137,10 +203,10 @@ func buildProxySearchPredicate(lowerSearch string) (string, []interface{}) {
 
 	pattern := "%" + lowerSearch + "%"
 	conditions := []string{
-		"LOWER(ufi.host) LIKE ?",
-		"ufi.type_key LIKE ?",
-		"ufi.country_key LIKE ?",
-		"ufi.anonymity_key LIKE ?",
+		"LOWER(COALESCE(ufi.host, '')) LIKE ?",
+		"LOWER(ufi.estimated_type) LIKE ?",
+		"LOWER(ufi.country) LIKE ?",
+		"LOWER(ufi.anonymity_level) LIKE ?",
 		"ufi.reputation_label LIKE ?",
 		proxyTagSearchExistsSQL,
 	}

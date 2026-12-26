@@ -26,6 +26,7 @@ import (
 type Plan struct {
 	Settings [4]dto.ProtocolCheckSettings
 	Keys     [4]string
+	KeyIDs   [4]int32
 	Judges   [4][]domain.JudgeWithRegex
 	// JudgeSets identifies each protocol's ordered judge IDs, ignoring regexes.
 	// Plans with equal sets share a position in Judges, so one check cycle can
@@ -91,6 +92,61 @@ func (w *Workspace) Plan(proxyID uint64) *Plan {
 		return plan
 	}
 	return w.Default
+}
+
+// ConfigID returns the persisted checker_configs.id for configKey if this
+// workspace snapshot compiled and resolved it, or 0 if unknown.
+func (w *Workspace) ConfigID(configKey string) int32 {
+	if w == nil || configKey == "" {
+		return 0
+	}
+	if w.Default != nil {
+		for i, key := range w.Default.Keys {
+			if key == configKey && w.Default.KeyIDs[i] > 0 {
+				return w.Default.KeyIDs[i]
+			}
+		}
+	}
+	if w.Proxies != nil {
+		var found int32
+		w.Proxies.Range(func(_ uint64, plan *Plan) {
+			if found > 0 || plan == nil {
+				return
+			}
+			for i, key := range plan.Keys {
+				if key == configKey && plan.KeyIDs[i] > 0 {
+					found = plan.KeyIDs[i]
+					return
+				}
+			}
+		})
+		if found > 0 {
+			return found
+		}
+	}
+	return 0
+}
+
+// ApplyConfigIDs attaches resolved checker_configs.id values to every compiled
+// plan in this workspace snapshot.
+func (w *Workspace) ApplyConfigIDs(ids map[string]int32) {
+	if w == nil || len(ids) == 0 {
+		return
+	}
+	apply := func(plan *Plan) {
+		if plan == nil {
+			return
+		}
+		for i, key := range plan.Keys {
+			if id := ids[key]; id > 0 {
+				plan.KeyIDs[i] = id
+			}
+		}
+	}
+	apply(w.Default)
+	if w.Proxies != nil {
+		w.Proxies.Range(func(_ uint64, plan *Plan) { apply(plan) })
+	}
 }
 
 // Build precomputes identities outside the hot path. Only memberships of tags

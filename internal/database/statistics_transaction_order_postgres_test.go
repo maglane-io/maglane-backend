@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"maglane/internal/domain"
+	"maglane/internal/evidence"
 	"maglane/internal/platform/pg"
 
 	"gorm.io/gorm"
@@ -24,12 +25,17 @@ func TestLatestEvidenceUsesConflictKeyLockOrder(t *testing.T) {
 		{ID: 5, ProxyID: 3, ProtocolID: 2, CheckEvidence: []domain.WorkspaceCheckEvidence{{WorkspaceID: 2, ConfigKey: "A"}}},
 		{ID: 6, ProxyID: 3, ProtocolID: 1, CheckEvidence: []domain.WorkspaceCheckEvidence{{WorkspaceID: 2, ConfigKey: "A"}}},
 	}
-	want := []string{"0//3/1", "0//8/1", "0//8/2", "2/A/3/1", "2/A/3/2", "2/A/9/2", "2/z/9/2", "4/a/9/2"}
+	configIDs := map[evidence.CheckerConfigKey]int32{
+		{WorkspaceID: 2, ConfigKey: "A"}: 1,
+		{WorkspaceID: 2, ConfigKey: "z"}: 2,
+		{WorkspaceID: 4, ConfigKey: "a"}: 3,
+	}
+	want := []string{"0/0/3/1", "0/0/8/1", "0/0/8/2", "2/1/3/1", "2/1/3/2", "2/1/9/2", "2/2/9/2", "4/3/9/2"}
 	for iteration := 0; iteration < 20; iteration++ {
-		entries, legacy := latestProxyStatusEntries(stats)
+		entries, legacy := latestProxyStatusEntries(stats, configIDs)
 		var keys []string
 		for _, entry := range entries {
-			keys = append(keys, fmt.Sprintf("%d/%s/%d/%d", entry.WorkspaceID, entry.ConfigKey, entry.ProxyID, entry.ProtocolID))
+			keys = append(keys, fmt.Sprintf("%d/%d/%d/%d", entry.WorkspaceID, entry.ConfigID, entry.ProxyID, entry.ProtocolID))
 		}
 		if !reflect.DeepEqual(keys, want) || !reflect.DeepEqual(legacy, []uint64{3, 8}) {
 			t.Fatalf("unstable shared-row lock order: latest=%v legacy=%v", keys, legacy)
@@ -65,7 +71,11 @@ func TestStatisticsLatestWaitDoesNotPinImportUsagePostgres(t *testing.T) {
 	if err := held.Raw("SELECT pg_backend_pid()").Scan(&holderPID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := held.Exec("SELECT proxy_id FROM proxy_latest_statistics WHERE workspace_id=? AND config_key='current' AND proxy_id=? AND protocol_id=1 FOR UPDATE", a.ID, proxy.ID).Error; err != nil {
+	var cfgID int32
+	if err := held.Table("checker_configs").Select("id").Where("workspace_id = ? AND config_key = ?", a.ID, "current").Scan(&cfgID).Error; err != nil || cfgID == 0 {
+		t.Fatalf("lookup config_id=%d err=%v", cfgID, err)
+	}
+	if err := held.Exec("SELECT proxy_id FROM proxy_latest_statistics WHERE workspace_id=? AND config_id=? AND proxy_id=? AND protocol_id=1 FOR UPDATE", a.ID, cfgID, proxy.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	stat.CreatedAt, stat.EventID, stat.Attempt = now.Add(time.Second), "2-0", 2

@@ -28,6 +28,9 @@ func testAlertWorkspaceCounts(t *testing.T, db *gorm.DB) {
 		{Name: "Unchecked", CheckerGeneration: 1, CheckerHTTPKey: "unchecked-http"},
 	}
 	alertMust(t, db.Create(&workspaces).Error)
+	for i := range workspaces {
+		ensureTestWorkspaceConfigIDs(t, db, &workspaces[i])
+	}
 	proxies := []domain.Proxy{{IP: "192.0.2.1", Port: 8080}, {IP: "192.0.2.2", Port: 8080}, {IP: "192.0.2.3", Port: 8080}, {IP: "192.0.2.4", Port: 8080}, {IP: "192.0.2.5", Port: 8080}}
 	alertMust(t, db.Create(&proxies).Error)
 	for _, wi := range []int{0, 1, 2} {
@@ -43,7 +46,7 @@ func testAlertWorkspaceCounts(t *testing.T, db *gorm.DB) {
 		alertMust(t, db.Create(&domain.ManagedProxy{WorkspaceID: workspaces[wi].ID, ProxyID: proxies[0].ID, State: state}).Error)
 	}
 	alertMust(t, db.Create(&domain.ManagedProxy{WorkspaceID: workspaces[0].ID, ProxyID: proxies[4].ID, State: domain.ManagedProxyStatePaused}).Error)
-	alertMust(t, db.Create(&domain.ProxyCheckerPlan{WorkspaceID: workspaces[0].ID, ProxyID: proxies[1].ID, ProtocolID: 1, ConfigKey: "a-override", Transport: "tcp"}).Error)
+	alertMust(t, db.Create(&domain.ProxyCheckerPlan{WorkspaceID: workspaces[0].ID, ProxyID: proxies[1].ID, ProtocolID: 1, ConfigID: ensureTestConfigID(t, db, workspaces[0].ID, "a-override"), ConfigKey: "a-override", Transport: "tcp"}).Error)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	add := func(wi, pi, protocol int, key string, alive bool, offset time.Duration, transport string) {
 		t.Helper()
@@ -51,7 +54,8 @@ func testAlertWorkspaceCounts(t *testing.T, db *gorm.DB) {
 		if wi >= 0 {
 			workspaceID = workspaces[wi].ID
 		}
-		alertMust(t, db.Create(&domain.ProxyLatestStatistic{WorkspaceID: workspaceID, ConfigKey: key, ProxyID: proxies[pi].ID, ProtocolID: protocol, Alive: alive, CheckedAt: now.Add(offset), TransportProtocol: transport}).Error)
+		configID := ensureTestConfigID(t, db, workspaceID, key)
+		alertMust(t, db.Create(&domain.ProxyLatestStatistic{WorkspaceID: workspaceID, ConfigID: configID, ConfigKey: key, ProxyID: proxies[pi].ID, ProtocolID: protocol, Alive: alive, CheckedAt: now.Add(offset), TransportProtocol: transport}).Error)
 	}
 	add(0, 0, 1, "a-http", false, 0, "tcp")
 	add(0, 0, 2, "a-https", true, -16*time.Minute, "tcp")

@@ -12,6 +12,7 @@ import (
 
 	"maglane/internal/api/dto"
 	"maglane/internal/domain"
+	"maglane/internal/evidence"
 	"maglane/internal/platform/pg"
 	"maglane/internal/platform/schema"
 	"maglane/internal/security"
@@ -55,6 +56,7 @@ func setupRotatingProxyTestDBWithDSN(t *testing.T, dsn string) *gorm.DB {
 		&domain.ProxyReputation{},
 		&domain.RotatingProxy{},
 		&domain.AlertRule{}, &domain.AlertDestination{}, &domain.AlertIncident{}, &domain.AlertDelivery{},
+		&domain.CheckerConfig{}, &domain.ProxyResponseBody{},
 		&domain.ProxyStatistic{},
 		&domain.ProxyLatestStatistic{}, &domain.ProxyCheckerPlan{},
 		&domain.ProxyOverallStatus{},
@@ -71,6 +73,50 @@ func setupRotatingProxyTestDBWithDSN(t *testing.T, dsn string) *gorm.DB {
 	})
 
 	return db
+}
+
+func ensureTestConfigID(t testing.TB, db *gorm.DB, workspaceID uint, key string) int32 {
+	t.Helper()
+	if workspaceID == 0 || key == "" {
+		return 0
+	}
+	ids, err := evidence.EnsureCheckerConfigIDs(db, []evidence.CheckerConfigKey{{WorkspaceID: workspaceID, ConfigKey: key}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ids[evidence.CheckerConfigKey{WorkspaceID: workspaceID, ConfigKey: key}]
+}
+
+func ensureTestWorkspaceConfigIDs(t testing.TB, db *gorm.DB, ws *domain.Workspace) {
+	t.Helper()
+	ws.CheckerHTTPConfigID = ensureTestConfigID(t, db, ws.ID, ws.CheckerHTTPKey)
+	ws.CheckerHTTPSConfigID = ensureTestConfigID(t, db, ws.ID, ws.CheckerHTTPSKey)
+	ws.CheckerSOCKS4ConfigID = ensureTestConfigID(t, db, ws.ID, ws.CheckerSOCKS4Key)
+	ws.CheckerSOCKS5ConfigID = ensureTestConfigID(t, db, ws.ID, ws.CheckerSOCKS5Key)
+	if ws.CheckerHTTPConfigID == 0 && ws.CheckerHTTPSConfigID == 0 && ws.CheckerSOCKS4ConfigID == 0 && ws.CheckerSOCKS5ConfigID == 0 {
+		return
+	}
+	if err := db.Model(&domain.Workspace{}).Where("id = ?", ws.ID).Updates(map[string]any{
+		"checker_http_config_id":   ws.CheckerHTTPConfigID,
+		"checker_https_config_id":  ws.CheckerHTTPSConfigID,
+		"checker_socks4_config_id": ws.CheckerSOCKS4ConfigID,
+		"checker_socks5_config_id": ws.CheckerSOCKS5ConfigID,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func createTestProxyStatistics(t testing.TB, db *gorm.DB, rows []domain.ProxyStatistic) {
+	t.Helper()
+	if len(rows) == 0 {
+		return
+	}
+	if _, err := evidence.PrepareProxyStatisticsForInsert(db, rows, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestCreateRotatingProxy_DefaultCheckerProtocolsDoNotRestrictCreation(t *testing.T) {

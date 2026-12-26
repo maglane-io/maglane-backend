@@ -39,11 +39,15 @@ func seedReadModelFanoutTest(t *testing.T) (*gorm.DB, uint64, []uint) {
 		if err := db.Create(&owner).Error; err != nil {
 			t.Fatal(err)
 		}
+		cfgID := ensureReadModelConfigID(t, db, owner.ID, "shared-http")
+		if err := db.Model(&owner).Update("checker_http_config_id", cfgID).Error; err != nil {
+			t.Fatal(err)
+		}
 		owners = append(owners, owner.ID)
 		if err := db.Create(&domain.ManagedProxy{WorkspaceID: owner.ID, ProxyID: proxy.ID, State: domain.ManagedProxyStateActive}).Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := db.Create(&domain.ProxyLatestStatistic{WorkspaceID: owner.ID, ConfigKey: "shared-http", ProxyID: proxy.ID, ProtocolID: 1, Alive: true, CheckedAt: time.Now().UTC(), StatisticID: 10}).Error; err != nil {
+		if err := db.Create(&domain.ProxyLatestStatistic{WorkspaceID: owner.ID, ConfigID: cfgID, ConfigKey: "shared-http", ProxyID: proxy.ID, ProtocolID: 1, Alive: true, CheckedAt: time.Now().UTC(), StatisticID: 10}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -321,7 +325,7 @@ func TestReadModelExplicitRebuildRemovesCommittedOrphansPostgres(t *testing.T) {
 'proxies',(SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM proxies p),
 'ownership',(SELECT jsonb_agg(to_jsonb(up) ORDER BY workspace_id,proxy_id) FROM user_proxies up),
 'sources',(SELECT jsonb_agg(to_jsonb(uss) ORDER BY workspace_id,scrape_site_id) FROM user_scrape_site uss),
-'latest',(SELECT jsonb_agg(to_jsonb(pls) ORDER BY workspace_id,proxy_id,config_key,protocol_id) FROM proxy_latest_statistics pls),
+'latest',(SELECT jsonb_agg(to_jsonb(pls) ORDER BY workspace_id,proxy_id,config_id,protocol_id) FROM proxy_latest_statistics pls),
 'workspaces',(SELECT jsonb_agg(to_jsonb(w) ORDER BY id) FROM workspaces w))::text`).Scan(&value).Error; err != nil {
 			t.Fatal(err)
 		}

@@ -106,10 +106,12 @@ func runProxyStatisticsRetentionOnce(ctx context.Context, cfg proxyStatisticsRet
 	}
 
 	var totalPruned int64
+	var totalBodiesDeleted int64
 	var totalDeleted int64
 	var totalPartitionsDropped int
 	batchesRun := 0
 	evidenceComplete := false
+	responseRefsPruned := false
 
 	for batchesRun < cfg.maxBatches {
 		if cfg.maxRunDuration > 0 && time.Now().After(deadline) {
@@ -156,10 +158,12 @@ func runProxyStatisticsRetentionOnce(ctx context.Context, cfg proxyStatisticsRet
 			}
 		}
 
+		skipPruneRefs := responseRefsPruned
 		results := make(chan struct {
-			pruned  int64
-			deleted int64
-			err     error
+			pruned        int64
+			bodiesDeleted int64
+			deleted       int64
+			err           error
 		}, toRun)
 
 		var wg sync.WaitGroup
@@ -167,27 +171,35 @@ func runProxyStatisticsRetentionOnce(ctx context.Context, cfg proxyStatisticsRet
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				pruned, deleted, err := runProxyStatisticsRetentionBatch(ctx, cfg, now)
+				pruned, bodiesDeleted, deleted, err := runProxyStatisticsRetentionBatch(ctx, cfg, now, skipPruneRefs)
 				results <- struct {
-					pruned  int64
-					deleted int64
-					err     error
-				}{pruned: pruned, deleted: deleted, err: err}
+					pruned        int64
+					bodiesDeleted int64
+					deleted       int64
+					err           error
+				}{pruned: pruned, bodiesDeleted: bodiesDeleted, deleted: deleted, err: err}
 			}()
 		}
 		wg.Wait()
 		close(results)
 
+		roundPruned := int64(0)
 		for result := range results {
 			if result.err != nil {
 				log.Error("Failed to apply proxy statistics retention", "error", result.err)
 				return result.err
 			}
+			roundPruned += result.pruned
 			totalPruned += result.pruned
+			totalBodiesDeleted += result.bodiesDeleted
 			totalDeleted += result.deleted
-			if result.pruned > 0 || result.deleted > 0 {
+			if result.pruned > 0 || result.bodiesDeleted > 0 || result.deleted > 0 {
 				progress = true
 			}
+		}
+		if cfg.responseRetentionDays > 0 && !responseRefsPruned && roundPruned == 0 {
+			responseRefsPruned = true
+			progress = true
 		}
 
 		batchesRun += toRun
@@ -196,13 +208,14 @@ func runProxyStatisticsRetentionOnce(ctx context.Context, cfg proxyStatisticsRet
 		}
 	}
 
-	if totalPruned == 0 && totalDeleted == 0 && totalPartitionsDropped == 0 {
+	if totalPruned == 0 && totalBodiesDeleted == 0 && totalDeleted == 0 && totalPartitionsDropped == 0 {
 		return nil
 	}
 
 	log.Info(
 		"Proxy statistics retention applied",
 		"response_bodies_pruned", totalPruned,
+		"response_bodies_deleted", totalBodiesDeleted,
 		"statistics_deleted", totalDeleted,
 		"partitions_dropped", totalPartitionsDropped,
 		"batches_run", batchesRun,
@@ -211,17 +224,31 @@ func runProxyStatisticsRetentionOnce(ctx context.Context, cfg proxyStatisticsRet
 	return nil
 }
 
-func runProxyStatisticsRetentionBatch(ctx context.Context, cfg proxyStatisticsRetentionConfig, now time.Time) (int64, int64, error) {
+func runProxyStatisticsRetentionBatch(ctx context.Context, cfg proxyStatisticsRetentionConfig, now time.Time, skipPruneRefs bool) (int64, int64, int64, error) {
 	var pruned int64
+	var bodiesDeleted int64
 	if cfg.responseRetentionDays > 0 {
 		pruneBefore := now.Add(-time.Duration(cfg.responseRetentionDays) * 24 * time.Hour)
-		opCtx, cancel := context.WithTimeout(ctx, proxyStatisticsRetentionDBTimeout)
-		count, err := database.PruneProxyStatisticResponseBodies(opCtx, pruneBefore, cfg.batchSize)
-		cancel()
-		if err != nil {
-			return 0, 0, err
+		if !skipPruneRefs {
+			opCtx, cancel := context.WithTimeout(ctx, proxyStatisticsRetentionDBTimeout)
+			count, err := database.PruneProxyStatisticResponseBodies(opCtx, pruneBefore, cfg.batchSize)
+			cancel()
+			if err != nil {
+				return 0, 0, 0, err
+			}
+			pruned = count
 		}
-		pruned = count
+		if pruned == 0 && (skipPruneRefs || cfg.workers <= 1) {
+			// Every statistic older than pruneBefore has no body reference;
+			// bodies last referenced before pruneBefore-24h are safe to delete.
+			opCtx, cancel := context.WithTimeout(ctx, proxyStatisticsRetentionDBTimeout)
+			count, err := database.DeleteExpiredProxyResponseBodies(opCtx, pruneBefore.Add(-24*time.Hour), cfg.batchSize)
+			cancel()
+			if err != nil {
+				return 0, 0, 0, err
+			}
+			bodiesDeleted = count
+		}
 	}
 
 	var deleted int64
@@ -231,12 +258,12 @@ func runProxyStatisticsRetentionBatch(ctx context.Context, cfg proxyStatisticsRe
 		count, err := database.DeleteOldProxyStatistics(opCtx, deleteBefore, cfg.batchSize)
 		cancel()
 		if err != nil {
-			return pruned, 0, err
+			return pruned, bodiesDeleted, 0, err
 		}
 		deleted = count
 	}
 
-	return pruned, deleted, nil
+	return pruned, bodiesDeleted, deleted, nil
 }
 
 func resolveProxyStatisticsRetentionConfig() proxyStatisticsRetentionConfig {

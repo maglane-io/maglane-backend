@@ -2,7 +2,6 @@ package database
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"strings"
@@ -103,9 +102,9 @@ func recalculateProxyReputationsBatch(db *gorm.DB, proxyIDs []uint64) error {
 			metrics := buildMetrics(samples, input)
 			result := reputation.Score(metrics, now, nil)
 
-			signals, err := json.Marshal(result.Signals)
+			signals, err := domain.EncodeReputationSignals(result.Signals)
 			if err != nil {
-				log.Error("reputation: marshal signals", "proxy_id", input.ProxyID, "protocol", proto, "error", err)
+				log.Error("reputation: encode signals", "proxy_id", input.ProxyID, "protocol", proto, "error", err)
 				continue
 			}
 
@@ -395,9 +394,9 @@ func buildOverallReputation(input *proxyReputationInput, summaries map[string]pr
 		signals["abuseipdb"] = abuseSignals
 	}
 
-	payload, err := json.Marshal(signals)
+	payload, err := domain.EncodeReputationSignals(signals)
 	if err != nil {
-		return nil, fmt.Errorf("marshal overall signals: %w", err)
+		return nil, fmt.Errorf("encode overall signals: %w", err)
 	}
 
 	return &domain.ProxyReputation{
@@ -497,7 +496,7 @@ func upsertProxyReputationsChunk(db *gorm.DB, reps []domain.ProxyReputation) err
 
 	return db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "proxy_id"}, {Name: "kind"}},
-		DoUpdates: clause.AssignmentColumns([]string{"score", "label", "signals", "calculated_at", "updated_at"}),
+		DoUpdates: clause.AssignmentColumns([]string{"score", "label", "signals", "calculated_at"}),
 	}).Create(&reps).Error
 }
 
@@ -510,7 +509,6 @@ func upsertProxyReputationsChunkWithoutConstraint(db *gorm.DB, reps []domain.Pro
 	}
 
 	deduped := dedupeProxyReputationsForUpsert(reps)
-	now := time.Now().UTC()
 
 	return db.Transaction(func(tx *gorm.DB) error {
 		for _, rep := range deduped {
@@ -526,7 +524,6 @@ func upsertProxyReputationsChunkWithoutConstraint(db *gorm.DB, reps []domain.Pro
 					"label":         rep.Label,
 					"signals":       rep.Signals,
 					"calculated_at": rep.CalculatedAt,
-					"updated_at":    now,
 				})
 			if result.Error != nil {
 				return result.Error

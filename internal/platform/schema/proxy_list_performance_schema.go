@@ -63,32 +63,27 @@ func EnsureProxyListPerformanceSchema(db *gorm.DB) error {
 		stmts := []string{
 			`ALTER TABLE proxy_latest_statistics ADD COLUMN IF NOT EXISTS response_time integer`,
 			`ALTER TABLE proxy_latest_statistics ADD COLUMN IF NOT EXISTS attempt smallint`,
-			`ALTER TABLE proxy_latest_statistics ADD COLUMN IF NOT EXISTS level_id bigint`,
-			`ALTER TABLE proxy_latest_statistics ADD COLUMN IF NOT EXISTS judge_id bigint`,
+			`ALTER TABLE proxy_latest_statistics ADD COLUMN IF NOT EXISTS level_id smallint`,
+			`ALTER TABLE proxy_latest_statistics ADD COLUMN IF NOT EXISTS judge_id integer`,
 			`UPDATE proxy_latest_statistics AS pls
 			 SET response_time = ps.response_time,
 			     attempt = ps.attempt,
 			     level_id = ps.level_id,
 			     judge_id = ps.judge_id
 			 FROM proxy_statistics AS ps
-			 WHERE ps.id = pls.statistic_id
-			   AND ps.created_at = pls.checked_at
+			 WHERE ps.created_at = pls.checked_at
+			   AND ps.id = pls.statistic_id
 			   AND (
 			       pls.response_time IS NULL OR
 			       pls.attempt IS NULL OR
 			       pls.judge_id IS NULL
 			   )`,
+			`DROP INDEX IF EXISTS idx_proxy_latest_statistics_proxy_checked_stat`,
 		}
 		for _, stmt := range stmts {
 			if err := db.Exec(stmt).Error; err != nil {
 				return fmt.Errorf("proxy list latest-statistic schema: %w", err)
 			}
-		}
-		if err := db.Exec(`
-			CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_proxy_latest_statistics_proxy_checked_stat
-			ON proxy_latest_statistics (proxy_id, checked_at DESC, statistic_id DESC)
-		`).Error; err != nil {
-			return fmt.Errorf("proxy list latest-statistic index schema: %w", err)
 		}
 	}
 

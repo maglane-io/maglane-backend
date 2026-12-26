@@ -189,7 +189,7 @@ func TestCheckerTagRulesProjectionAndLegacySavePostgres(t *testing.T) {
 		t.Fatal(plans, err)
 	}
 	for _, plan := range plans {
-		if (plan.ProtocolID != 1 && plan.ProtocolID != 4) || plan.ConfigKey != snapshot.Plan(proxy.ID).Keys[plan.ProtocolID-1] {
+		if (plan.ProtocolID != 1 && plan.ProtocolID != 4) || plan.ConfigID != snapshot.Plan(proxy.ID).KeyIDs[plan.ProtocolID-1] || plan.ConfigID == 0 {
 			t.Fatal("shared timeout must project both changed protocol keys", plans)
 		}
 	}
@@ -254,9 +254,9 @@ func TestCheckerAttributionMigrationPreservesLegacyPartitionHistoryPostgres(t *t
 	}
 	for _, sql := range []string{
 		"ALTER TABLE proxy_latest_statistics DROP CONSTRAINT proxy_latest_statistics_pkey",
-		"ALTER TABLE proxy_latest_statistics DROP COLUMN workspace_id, DROP COLUMN config_key, DROP COLUMN transport_protocol",
+		"ALTER TABLE proxy_latest_statistics DROP COLUMN workspace_id, DROP COLUMN config_id, DROP COLUMN transport_protocol",
 		"ALTER TABLE proxy_latest_statistics ADD PRIMARY KEY (proxy_id, protocol_id)",
-		"ALTER TABLE proxy_statistics DROP COLUMN check_evidence, DROP COLUMN transport_protocol, DROP COLUMN check_timeout, DROP COLUMN check_retries",
+		"ALTER TABLE proxy_statistics DROP COLUMN evidence_id, DROP COLUMN evidence_ids, DROP COLUMN response_body_id, DROP COLUMN transport_protocol, DROP COLUMN check_timeout, DROP COLUMN check_retries",
 	} {
 		if err := db.Exec(sql).Error; err != nil {
 			t.Fatal(err)

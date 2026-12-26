@@ -2,13 +2,16 @@ package database
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"maglane/internal/domain"
+	"maglane/internal/evidence"
 	"maglane/internal/platform/pg"
 	"maglane/internal/readmodel"
 
@@ -17,7 +20,11 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-var proxyStatisticFieldCount atomic.Int32
+var proxyStatisticsCache = struct {
+	fieldCount atomic.Int32
+	mu         sync.RWMutex
+	byDB       map[*sql.DB]map[evidence.CheckerConfigKey]int32
+}{}
 
 func CalculateProxyStatisticBatchSize(statCount int) int {
 	if statCount <= 0 {
@@ -46,7 +53,7 @@ func CalculateProxyStatisticBatchSize(statCount int) int {
 }
 
 func proxyStatisticColumnCount() int {
-	if count := proxyStatisticFieldCount.Load(); count > 0 {
+	if count := proxyStatisticsCache.fieldCount.Load(); count > 0 {
 		return int(count)
 	}
 
@@ -61,7 +68,7 @@ func proxyStatisticColumnCount() int {
 		return 0
 	}
 
-	proxyStatisticFieldCount.Store(int32(numFields))
+	proxyStatisticsCache.fieldCount.Store(int32(numFields))
 	return numFields
 }
 
@@ -85,18 +92,26 @@ func InsertProxyStatistics(ctx context.Context, statistics []domain.ProxyStatist
 	}
 
 	var proxyIDs []uint64
+	var committedConfigs map[evidence.CheckerConfigKey]int32
+	sqlDB, _ := db.DB()
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		accepted, err := acceptProxyStatisticEvents(tx, statistics)
 		if err != nil || len(accepted) == 0 {
 			return err
 		}
+		presetConfigs := lookupCachedCheckerConfigIDs(sqlDB, accepted)
+		configIDs, err := evidence.PrepareProxyStatisticsForInsert(tx, accepted, presetConfigs)
+		if err != nil {
+			return err
+		}
+		committedConfigs = configIDs
 		if batchSize <= 0 {
 			batchSize = CalculateProxyStatisticBatchSize(len(accepted))
 		}
 		if err := tx.CreateInBatches(&accepted, batchSize).Error; err != nil {
 			return err
 		}
-		latestEntries, legacyProxyIDs := latestProxyStatusEntries(accepted)
+		latestEntries, legacyProxyIDs := latestProxyStatusEntries(accepted, configIDs)
 		if err := upsertProxyLatestStatistics(tx, latestEntries); err != nil {
 			return err
 		}
@@ -116,6 +131,7 @@ func InsertProxyStatistics(ctx context.Context, statistics []domain.ProxyStatist
 		return err
 	}
 
+	storeCachedCheckerConfigIDs(sqlDB, committedConfigs)
 	readmodel.QueueReadModelRefreshForProxyIDs(proxyIDs)
 	return nil
 }
@@ -205,6 +221,61 @@ func acceptProxyStatisticEvents(tx *gorm.DB, statistics []domain.ProxyStatistic)
 		accepted = append(accepted, stat)
 	}
 	return accepted, nil
+}
+
+func lookupCachedCheckerConfigIDs(sqlDB *sql.DB, statistics []domain.ProxyStatistic) map[evidence.CheckerConfigKey]int32 {
+	if sqlDB == nil {
+		return nil
+	}
+	proxyStatisticsCache.mu.RLock()
+	entries := proxyStatisticsCache.byDB[sqlDB]
+	if len(entries) == 0 {
+		proxyStatisticsCache.mu.RUnlock()
+		return nil
+	}
+	var preset map[evidence.CheckerConfigKey]int32
+	for i := range statistics {
+		for _, ev := range statistics[i].CheckEvidence {
+			if ev.WorkspaceID == 0 {
+				continue
+			}
+			key := evidence.CheckerConfigKey{WorkspaceID: ev.WorkspaceID, ConfigKey: ev.ConfigKey}
+			if preset != nil {
+				if _, ok := preset[key]; ok {
+					continue
+				}
+			}
+			if id := entries[key]; id > 0 {
+				if preset == nil {
+					preset = make(map[evidence.CheckerConfigKey]int32)
+				}
+				preset[key] = id
+			}
+		}
+	}
+	proxyStatisticsCache.mu.RUnlock()
+	return preset
+}
+
+func storeCachedCheckerConfigIDs(sqlDB *sql.DB, resolved map[evidence.CheckerConfigKey]int32) {
+	if sqlDB == nil || len(resolved) == 0 {
+		return
+	}
+	proxyStatisticsCache.mu.Lock()
+	defer proxyStatisticsCache.mu.Unlock()
+	if proxyStatisticsCache.byDB == nil || len(proxyStatisticsCache.byDB) > 16 {
+		proxyStatisticsCache.byDB = make(map[*sql.DB]map[evidence.CheckerConfigKey]int32, 4)
+	}
+	entries := proxyStatisticsCache.byDB[sqlDB]
+	if entries == nil || len(entries)+len(resolved) > 65536 {
+		entries = make(map[evidence.CheckerConfigKey]int32, len(resolved))
+		proxyStatisticsCache.byDB[sqlDB] = entries
+	}
+	for k, id := range resolved {
+		if k.WorkspaceID > 0 && id > 0 {
+			entries[k] = id
+		}
+	}
 }
 
 func collectProxyIDsFromStatistics(statistics []domain.ProxyStatistic) []uint64 {

@@ -34,9 +34,9 @@ func TestReadModelNoopFilterRepairsEveryContentFieldPostgres(t *testing.T) {
 	changes := []struct{ column, expression string }{
 		{"state", "'paused'"}, {"pause_reason", "'manual'"},
 		{"host", "'stale.invalid'"}, {"ip_address", "'192.0.2.123'::inet"},
-		{"port", "port + 1"}, {"country", "'stale'"}, {"country_key", "'stale'"},
-		{"estimated_type", "'stale'"}, {"type_key", "'stale'"},
-		{"anonymity_level", "'stale'"}, {"anonymity_key", "'stale'"},
+		{"port", "port + 1"}, {"country", "'stale'"},
+		{"estimated_type", "'stale'"},
+		{"anonymity_level", "'stale'"},
 		{"alive", "NOT alive"}, {"latest_check", "latest_check - interval '1 second'"},
 		{"response_time", "response_time + 1"}, {"attempt", "attempt + 1"},
 		{"health_overall", "CASE WHEN health_overall IS NULL THEN 1 ELSE NULL END"},

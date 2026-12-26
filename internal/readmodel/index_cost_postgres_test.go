@@ -57,6 +57,12 @@ func TestProxyFilterIndexUpdateCostPopulatedPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := db.Exec(`INSERT INTO checker_configs (workspace_id, config_key) SELECT id, 'current-http' FROM workspaces`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`UPDATE workspaces w SET checker_http_config_id = cc.id FROM checker_configs cc WHERE cc.workspace_id = w.id AND cc.config_key = 'current-http'`).Error; err != nil {
+		t.Fatal(err)
+	}
 	batchSizes := []int{193, min(5000, routes)}
 	idsByBatch := make(map[int][]uint64)
 	idSet := make(map[uint64]struct{})
@@ -95,8 +101,8 @@ SELECT n,'192.0.2.1','192.0.2.1',3128,'N/A','N/A' FROM generate_series(1,?::bigi
 		{`ANALYZE workspaces`, nil},
 		{`INSERT INTO user_proxies (workspace_id,proxy_id,state)
 SELECT w.id,n,'active' FROM workspaces w CROSS JOIN generate_series(1,?::bigint) n`, []any{routes}},
-		{`INSERT INTO proxy_latest_statistics (workspace_id,config_key,proxy_id,protocol_id,alive,statistic_id,response_time,attempt,checked_at)
-SELECT w.id,'current-http',n,1,TRUE,n,37,1,'2026-10-01'::timestamptz
+		{`INSERT INTO proxy_latest_statistics (workspace_id,config_id,proxy_id,protocol_id,alive,statistic_id,response_time,attempt,checked_at)
+SELECT w.id,w.checker_http_config_id,n,1,TRUE,n,37,1,'2026-10-01'::timestamptz
 FROM workspaces w CROSS JOIN generate_series(1,?::bigint) n WHERE n%4=0 OR n IN ?`, []any{routes, allIDs}},
 		{`INSERT INTO user_proxy_filter_indexes (workspace_id,proxy_id,host,ip_address,port,state,alive,alive_http,latest_check,response_time,reputation_label,reputation_score)
 SELECT w.id,n,'192.0.2.1','192.0.2.1',3128,'active',FALSE,FALSE,'2026-09-01'::timestamptz,99,'neutral',50
@@ -247,8 +253,8 @@ WHERE proxy_id IN ?`, ids).Error; err != nil {
 	}
 	migrationMS := float64(time.Since(migrationStart).Microseconds()) / 1000
 	afterDefinitions := proxyFilterIndexDefinitions(t, db)
-	if len(beforeDefinitions)-len(afterDefinitions) != 13 {
-		t.Fatal("migration did not remove exactly thirteen copies", beforeDefinitions, afterDefinitions)
+	if len(beforeDefinitions)-len(afterDefinitions) != len(oldProxyFilterIndexDefs) {
+		t.Fatal("migration did not remove exactly the retired/duplicate indexes", beforeDefinitions, afterDefinitions)
 	}
 	var afterBytes int64
 	if err := db.Raw(`SELECT pg_indexes_size('user_proxy_filter_indexes')`).Scan(&afterBytes).Error; err != nil {

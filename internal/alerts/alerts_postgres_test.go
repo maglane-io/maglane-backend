@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 	"maglane/internal/api/dto"
 	"maglane/internal/domain"
+	"maglane/internal/evidence"
 	testdb "maglane/internal/testkit/db"
 )
 
@@ -139,6 +140,8 @@ func TestAlertsPostgresEvidenceClaimsAndRetention(t *testing.T) {
 	for i := range rows {
 		rows[i] = domain.ProxyStatistic{ProxyID: proxy.ID, ProtocolID: 1, JudgeID: judge.ID, Alive: true, ResponseTime: 120, TransportProtocol: "tcp", CreatedAt: now, CheckEvidence: []domain.WorkspaceCheckEvidence{{WorkspaceID: a.ID, ConfigKey: "a-current", Alive: false}, {WorkspaceID: b.ID, ConfigKey: "b-current", Alive: true}}}
 	}
+	_, err := evidence.PrepareProxyStatisticsForInsert(db, rows, nil)
+	alertMust(t, err)
 	alertMust(t, db.Create(&rows).Error)
 	rule, err := SaveAlertRule(context.Background(), a.ID, 0, dto.AlertRuleWrite{Name: "Failures", Metric: domain.AlertMetricSuccessRate, Threshold: alertFloat(80), Enabled: true})
 	alertMust(t, err)

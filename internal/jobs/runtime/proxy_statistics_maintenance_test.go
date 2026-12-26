@@ -196,3 +196,63 @@ func TestStatisticsStreamStartsAfterInitialRedisOutage(t *testing.T) {
 		t.Fatalf("consumer group not initialized: %+v %v", groups, err)
 	}
 }
+
+func TestProxyStatisticsRetentionDrainsMultipleExpiredResponseBodyBatches(t *testing.T) {
+	db, _, _ := statisticsRecoveryFixture(t)
+	if err := db.AutoMigrate(
+		&domain.Workspace{},
+		&domain.ManagedProxy{},
+		&domain.ProxyCheckerPlan{},
+		&domain.CheckerProxyChange{},
+		&domain.ProxyLatestStatistic{},
+		&domain.ProxyResponseBody{},
+	); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	expiredAt := now.Add(-10 * 24 * time.Hour)
+	freshAt := now.Add(-2 * 24 * time.Hour)
+
+	var enc domain.ResponseBodyEncoder
+	for i := 0; i < 25; i++ {
+		body := fmt.Sprintf("HTTP/1.1 200 OK\r\nREMOTE_ADDR=198.51.100.%d\r\nREQ=%d\r\n", i%250+1, i)
+		row := domain.ProxyResponseBody{
+			BodyHash:   domain.HashResponseBody(body),
+			Body:       enc.Encode(body),
+			LastSeenAt: expiredAt.Add(time.Duration(i) * time.Minute),
+		}
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	freshBody := "HTTP/1.1 200 OK\r\nFRESH=1\r\n"
+	if err := db.Create(&domain.ProxyResponseBody{
+		BodyHash:   domain.HashResponseBody(freshBody),
+		Body:       enc.Encode(freshBody),
+		LastSeenAt: freshAt,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := proxyStatisticsRetentionConfig{
+		statRetentionDays:     0,
+		responseRetentionDays: 7,
+		batchSize:             5,
+		maxBatches:            20,
+		workers:               2,
+		maxRunDuration:        30 * time.Second,
+		dropPartitions:        false,
+	}
+	var cursor *database.CheckerEvidencePruneCursor
+	if err := runProxyStatisticsRetentionOnce(context.Background(), cfg, &cursor); err != nil {
+		t.Fatalf("runProxyStatisticsRetentionOnce: %v", err)
+	}
+
+	var remaining int64
+	if err := db.Model(&domain.ProxyResponseBody{}).Count(&remaining).Error; err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 1 {
+		t.Fatalf("remaining proxy_response_bodies = %d, want 1 (all 25 expired bodies should drain across multiple batches)", remaining)
+	}
+}

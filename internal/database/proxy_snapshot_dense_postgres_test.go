@@ -26,6 +26,7 @@ func TestSnapshotAliveCountsDenseOwnershipPostgres(t *testing.T) {
 		if err := db.Create(&w).Error; err != nil {
 			t.Fatal(err)
 		}
+		ensureTestWorkspaceConfigIDs(t, db, &w)
 		ids[i] = w.ID
 	}
 	for _, statement := range []struct {
@@ -34,8 +35,8 @@ func TestSnapshotAliveCountsDenseOwnershipPostgres(t *testing.T) {
 	}{
 		{`INSERT INTO proxies (id,host,port,country,estimated_type) SELECT n,'192.0.2.1',8080,'','' FROM generate_series(1,?) n`, []any{routes}},
 		{`INSERT INTO user_proxies (workspace_id,proxy_id,state) SELECT w.id,n,'active' FROM workspaces w CROSS JOIN generate_series(1,?) n WHERE w.id IN ?`, []any{routes, ids}},
-		{`INSERT INTO proxy_latest_statistics (workspace_id,config_key,transport_protocol,proxy_id,protocol_id,alive,statistic_id,response_time,checked_at)
-SELECT w.id,w.checker_http_key,'tcp',n,1,TRUE,n,37,CURRENT_TIMESTAMP FROM workspaces w CROSS JOIN generate_series(1,?) n WHERE w.id IN ?`, []any{routes, ids}},
+		{`INSERT INTO proxy_latest_statistics (workspace_id,config_id,transport_protocol,proxy_id,protocol_id,alive,statistic_id,response_time,checked_at)
+SELECT w.id,w.checker_http_config_id,'tcp',n,1,TRUE,n,37,CURRENT_TIMESTAMP FROM workspaces w CROSS JOIN generate_series(1,?) n WHERE w.id IN ?`, []any{routes, ids}},
 		{`ANALYZE user_proxies`, nil},
 		{`ANALYZE proxy_latest_statistics`, nil},
 	} {

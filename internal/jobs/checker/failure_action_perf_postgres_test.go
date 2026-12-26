@@ -161,8 +161,13 @@ func TestFailureActionCheckerThroughputPostgres(t *testing.T) {
 				Update("consecutive_failures", 2).Error; err != nil {
 				t.Fatal(err)
 			}
-			if err := db.Exec(`INSERT INTO proxy_latest_statistics (workspace_id, config_key, proxy_id, protocol_id, alive, statistic_id, checked_at)
-SELECT ?, 'k', id, 1, id > ?, id, CURRENT_TIMESTAMP FROM proxies`, ws.ID, deadIDs[len(deadIDs)-1]).Error; err != nil {
+			var perfCfg domain.CheckerConfig
+			perfCfg = domain.CheckerConfig{WorkspaceID: ws.ID, ConfigKey: "k"}
+			if err := db.Create(&perfCfg).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Exec(`INSERT INTO proxy_latest_statistics (workspace_id, config_id, proxy_id, protocol_id, alive, statistic_id, checked_at)
+SELECT ?, ?, id, 1, id > ?, id, CURRENT_TIMESTAMP FROM proxies`, ws.ID, perfCfg.ID, deadIDs[len(deadIDs)-1]).Error; err != nil {
 				t.Fatal(err)
 			}
 			snapshot, err := database.LoadCheckerWorkspace(context.Background(), ws.ID)

@@ -31,7 +31,7 @@ func TestDashboardInventorySummarySemantics(t *testing.T) {
 				sqlDB, _ := db.DB()
 				t.Cleanup(func() { _ = sqlDB.Close() })
 				if err := db.Exec(`CREATE TABLE user_proxy_filter_indexes (
-					workspace_id bigint, proxy_id bigint, state text, country text, country_key text,
+					workspace_id bigint, proxy_id bigint, state text, country text,
 					reputation_label text, reputation_score real, host text, port integer,
 					alive boolean NOT NULL DEFAULT FALSE, health_overall real,
 					alive_http boolean NOT NULL DEFAULT FALSE, alive_https boolean NOT NULL DEFAULT FALSE,
@@ -41,18 +41,18 @@ func TestDashboardInventorySummarySemantics(t *testing.T) {
 				}
 			}
 			if err := db.Exec(`INSERT INTO user_proxy_filter_indexes
-				(workspace_id,proxy_id,state,country,country_key,reputation_label,reputation_score,host,port) VALUES
-				(2,10,'active','DE','de','good',90,'winner.example',8080),
-				(2,11,'active','DE','de','good',90,'tie.example',8081),
-				(2,12,'active','FR','fr','neutral',NULL,'null.example',8082),
-				(2,13,'active','N/A','n/a','custom',-5,'negative.example',8083),
-				(2,14,'active','Unknown','unknown','unknown',NULL,'unknown.example',8084),
-				(2,15,'active','Zz','zz','poor',0,'zero.example',8085),
-				(2,16,'active','FR','fr','neutral',NULL,'second.example',8086),
-				(2,1,'paused','US','us','good',999,'paused.example',1),
-				(2,2,'archived','GB','gb','good',999,'archived.example',2),
-				(3,10,'active','JP','jp','good',999,'other-owner.example',3),
-				(3,3,'active','JP','jp','good',999,'unrelated.example',4)`).Error; err != nil {
+				(workspace_id,proxy_id,state,country,reputation_label,reputation_score,host,port) VALUES
+				(2,10,'active','DE','good',90,'winner.example',8080),
+				(2,11,'active','DE','good',90,'tie.example',8081),
+				(2,12,'active','FR','neutral',NULL,'null.example',8082),
+				(2,13,'active','N/A','custom',-5,'negative.example',8083),
+				(2,14,'active','Unknown','unknown',NULL,'unknown.example',8084),
+				(2,15,'active','Zz','poor',0,'zero.example',8085),
+				(2,16,'active','FR','neutral',NULL,'second.example',8086),
+				(2,1,'paused','US','good',999,'paused.example',1),
+				(2,2,'archived','GB','good',999,'archived.example',2),
+				(3,10,'active','JP','good',999,'other-owner.example',3),
+				(3,3,'active','JP','good',999,'unrelated.example',4)`).Error; err != nil {
 				t.Fatal(err)
 			}
 			// Route 10 is alive on two protocols and 11 only on one the summary
@@ -132,9 +132,8 @@ func TestDashboardInventorySummarySharedScanPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := db.Exec(`INSERT INTO user_proxy_filter_indexes
-		(workspace_id,proxy_id,state,country,country_key,reputation_label,reputation_score,host,port)
-		SELECT w.id,n,'active',CASE WHEN n%2=0 THEN 'DE' ELSE 'FR' END,
-		CASE WHEN n%2=0 THEN 'de' ELSE 'fr' END,'good',
+		(workspace_id,proxy_id,state,country,reputation_label,reputation_score,host,port)
+		SELECT w.id,n,'active',CASE WHEN n%2=0 THEN 'DE' ELSE 'FR' END,'good',
 		CASE WHEN n%13=0 THEN 100 ELSE NULL END,'dense.example',8080
 		FROM workspaces w CROSS JOIN generate_series(1,10000) n`).Error; err != nil {
 		t.Fatal(err)

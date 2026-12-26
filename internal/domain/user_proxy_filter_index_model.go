@@ -4,46 +4,45 @@ import "time"
 
 // WorkspaceProxyFilterIndex is a denormalized read model for proxy list filtering.
 type WorkspaceProxyFilterIndex struct {
-	// Keep these names aligned with schema.EnsureReadModelSchema. Different names make
-	// AutoMigrate create another physical copy of the same PostgreSQL index.
-	WorkspaceID uint   `gorm:"column:workspace_id;primaryKey;index:idx_user_proxy_filter_user_alive_latest,priority:1;index:idx_user_proxy_filter_user_country,priority:1;index:idx_user_proxy_filter_user_type,priority:1;index:idx_user_proxy_filter_user_reputation,priority:1"`
-	ProxyID     uint64 `gorm:"primaryKey;index:idx_user_proxy_filter_proxy_id"`
-	State       string `gorm:"size:16;not null;default:'active';index"`
-	PauseReason string `gorm:"size:24;not null;default:''"`
+	// Secondary workspace-scoped indexes are created by schema.EnsureReadModelSchema
+	// and schema.EnsureProxyListPerformanceSchema. Keep only the primary key here so
+	// AutoMigrate does not recreate retired global or duplicate indexes.
+	WorkspaceID uint      `gorm:"column:workspace_id;primaryKey"`
+	ProxyID     uint64    `gorm:"primaryKey"`
+	LatestCheck time.Time `gorm:"not null;default:'0001-01-01 00:00:00+00'"`
+	UpdatedAt   time.Time `gorm:"autoUpdateTime"`
 
-	Host      string  `gorm:"column:host;type:varchar(253);index:idx_user_proxy_filter_host"`
-	IPAddress *string `gorm:"column:ip_address;type:inet;index:idx_user_proxy_filter_ip_address"`
-	Port      uint16  `gorm:"not null;index:idx_user_proxy_filter_port"`
+	Port            uint16   `gorm:"type:integer;not null"`
+	ResponseTime    uint16   `gorm:"type:integer;not null;default:0"`
+	HealthOverall   *float32 `gorm:"type:real"`
+	HealthHTTP      *float32 `gorm:"type:real"`
+	HealthHTTPS     *float32 `gorm:"column:health_https;type:real"`
+	HealthSOCKS4    *float32 `gorm:"type:real"`
+	HealthSOCKS5    *float32 `gorm:"type:real"`
+	ReputationScore *float32 `gorm:"type:real"`
 
-	Country       string `gorm:"size:56;not null;default:'N/A'"`
-	CountryKey    string `gorm:"size:56;not null;default:'n/a';index:idx_user_proxy_filter_user_country,priority:2"`
-	EstimatedType string `gorm:"size:20;not null;default:'N/A'"`
-	TypeKey       string `gorm:"size:20;not null;default:'n/a';index:idx_user_proxy_filter_user_type,priority:2"`
+	Attempt     uint8 `gorm:"type:smallint;not null;default:0"`
+	Alive       bool  `gorm:"not null;default:false"`
+	AliveHTTP   bool  `gorm:"not null;default:false"`
+	AliveHTTPS  bool  `gorm:"column:alive_https;not null;default:false"`
+	AliveSOCKS4 bool  `gorm:"not null;default:false"`
+	AliveSOCKS5 bool  `gorm:"not null;default:false"`
 
-	AnonymityLevel string `gorm:"size:50;not null;default:'N/A'"`
-	AnonymityKey   string `gorm:"size:50;not null;default:'n/a';index:idx_user_proxy_filter_anonymity_key"`
+	State           string  `gorm:"size:16;not null;default:'active'"`
+	PauseReason     string  `gorm:"size:24;not null;default:''"`
+	Host            string  `gorm:"column:host;type:varchar(253)"`
+	IPAddress       *string `gorm:"column:ip_address;type:inet"`
+	Country         string  `gorm:"size:56;not null;default:'N/A'"`
+	EstimatedType   string  `gorm:"size:20;not null;default:'N/A'"`
+	AnonymityLevel  string  `gorm:"size:50;not null;default:'N/A'"`
+	ReputationLabel string  `gorm:"size:16;not null;default:'unknown'"`
 
-	Alive        bool      `gorm:"not null;default:false;index:idx_user_proxy_filter_user_alive_latest,priority:2"`
-	LatestCheck  time.Time `gorm:"index:idx_user_proxy_filter_user_alive_latest,priority:3,sort:desc"`
-	ResponseTime uint16    `gorm:"not null;default:0;index"`
-	Attempt      uint8     `gorm:"not null;default:0"`
-
-	HealthOverall *float32
-	HealthHTTP    *float32
-	HealthHTTPS   *float32 `gorm:"column:health_https"`
-	HealthSOCKS4  *float32
-	HealthSOCKS5  *float32
-
-	AliveHTTP   bool `gorm:"not null;default:false;index:idx_user_proxy_filter_alive_http"`
-	AliveHTTPS  bool `gorm:"column:alive_https;not null;default:false;index:idx_user_proxy_filter_alive_https"`
-	AliveSOCKS4 bool `gorm:"not null;default:false;index:idx_user_proxy_filter_alive_socks4"`
-	AliveSOCKS5 bool `gorm:"not null;default:false;index:idx_user_proxy_filter_alive_socks5"`
-
-	ReputationLabel string   `gorm:"size:16;not null;default:'unknown';index:idx_user_proxy_filter_user_reputation,priority:2"`
-	ReputationScore *float32 `gorm:"index:idx_user_proxy_filter_user_reputation,priority:3,sort:desc"`
-
-	CreatedAt time.Time `gorm:"autoCreateTime"`
-	UpdatedAt time.Time `gorm:"autoUpdateTime"`
+	// Retired lowercase shadow columns and creation timestamp remain on the
+	// Go struct for compatibility without consuming persisted table bytes.
+	CountryKey   string    `gorm:"-"`
+	TypeKey      string    `gorm:"-"`
+	AnonymityKey string    `gorm:"-"`
+	CreatedAt    time.Time `gorm:"-"`
 }
 
 func (WorkspaceProxyFilterIndex) TableName() string {

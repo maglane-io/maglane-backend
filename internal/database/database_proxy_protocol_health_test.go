@@ -31,9 +31,7 @@ func assertProxyProtocolHealth(t *testing.T, db *gorm.DB) {
 		t.Helper()
 		row := domain.ProxyStatistic{ProxyID: proxy.ID, ProtocolID: protocolID, JudgeID: judge.ID, Alive: alive,
 			CheckEvidence: evidence, CreatedAt: now.Add(-time.Duration(minutesAgo) * time.Minute)}
-		if err := db.Create(&row).Error; err != nil {
-			t.Fatal(err)
-		}
+		createTestProxyStatistics(t, db, []domain.ProxyStatistic{row})
 	}
 	verdict := func(key string, alive bool) []domain.WorkspaceCheckEvidence {
 		return []domain.WorkspaceCheckEvidence{{WorkspaceID: a.ID, ConfigKey: key, Alive: alive}}
@@ -52,8 +50,8 @@ func assertProxyProtocolHealth(t *testing.T, db *gorm.DB) {
 	add(1, 4, true, []domain.WorkspaceCheckEvidence{{WorkspaceID: b.ID, Alive: false}})
 
 	current := []domain.ProxyLatestStatistic{
-		{ProtocolID: 4, ConfigKey: "", TransportProtocol: "tcp", Alive: true, ResponseTime: 640, CheckedAt: now.Add(-2 * time.Minute)},
-		{ProtocolID: 1, ConfigKey: "http-now", TransportProtocol: "quic", Alive: true, ResponseTime: 410, Attempt: 1, LevelID: &elite.ID, CheckedAt: now.Add(-time.Minute)},
+		{ProtocolID: 4, ConfigID: 0, ConfigKey: "", TransportProtocol: "tcp", Alive: true, ResponseTime: 640, CheckedAt: now.Add(-2 * time.Minute)},
+		{ProtocolID: 1, ConfigID: ensureTestConfigID(t, db, a.ID, "http-now"), ConfigKey: "http-now", TransportProtocol: "quic", Alive: true, ResponseTime: 410, Attempt: 1, LevelID: &elite.ID, CheckedAt: now.Add(-time.Minute)},
 	}
 	health, err := proxyProtocolHealth(db, a.ID, proxy.ID, current)
 	if err != nil {

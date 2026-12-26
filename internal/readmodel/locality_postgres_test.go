@@ -25,7 +25,7 @@ func TestReadModelSharedRouteLocalityPreservesAllOwnersPostgres(t *testing.T) {
 		if err := db.Create(&domain.ManagedProxy{WorkspaceID: owner, ProxyID: second.ID, State: domain.ManagedProxyStateActive}).Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := db.Create(&domain.ProxyLatestStatistic{WorkspaceID: owner, ConfigKey: workspace.CheckerHTTPKey,
+		if err := db.Create(&domain.ProxyLatestStatistic{WorkspaceID: owner, ConfigID: workspace.CheckerHTTPConfigID, ConfigKey: workspace.CheckerHTTPKey,
 			ProxyID: second.ID, ProtocolID: 1, Alive: true, CheckedAt: checkedAt, StatisticID: 20}).Error; err != nil {
 			t.Fatal(err)
 		}

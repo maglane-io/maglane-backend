@@ -327,6 +327,8 @@ func newReadModelRebuildFixture(t *testing.T, ctx context.Context, dsn string) *
 	fixture.exec(t, `
 INSERT INTO workspaces (id,name,http_protocol,http_s_protocol,checker_generation,checker_http_key,checker_dirty)
 VALUES (101,'Repair owner A',TRUE,FALSE,1,'repair-http-a',FALSE), (102,'Repair owner B',TRUE,FALSE,1,'repair-http-b',FALSE);
+INSERT INTO checker_configs (workspace_id, config_key) SELECT id, checker_http_key FROM workspaces;
+UPDATE workspaces w SET checker_http_config_id = cc.id FROM checker_configs cc WHERE cc.workspace_id = w.id AND cc.config_key = w.checker_http_key;
 INSERT INTO proxies (id,host,ip_address,port,country,estimated_type,hash,created_at)
 SELECT n,'192.0.2.10','192.0.2.10',3128,'Germany','Datacenter',decode(repeat(to_hex(n-200),64),'hex'),CURRENT_TIMESTAMP
 FROM generate_series(201,203) n;
@@ -337,8 +339,8 @@ CASE WHEN p.id=202 THEN 'manual' ELSE '' END,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP
 INSERT INTO judges (id,full_string) VALUES (301,'http://rebuild.invalid/judge');
 INSERT INTO proxy_statistics (id,proxy_id,protocol_id,judge_id,alive,attempt,response_time,created_at)
 SELECT n+200,n,1,301,TRUE,0,37,CURRENT_TIMESTAMP FROM generate_series(201,203) n;
-INSERT INTO proxy_latest_statistics (workspace_id,config_key,transport_protocol,proxy_id,protocol_id,statistic_id,alive,response_time,checked_at)
-SELECT w.id,w.checker_http_key,'tcp',p.id,1,p.id+200,w.id=101,37,CURRENT_TIMESTAMP FROM workspaces w CROSS JOIN proxies p;
+INSERT INTO proxy_latest_statistics (workspace_id,config_id,transport_protocol,proxy_id,protocol_id,statistic_id,alive,response_time,checked_at)
+SELECT w.id,w.checker_http_config_id,'tcp',p.id,1,p.id+200,w.id=101,37,CURRENT_TIMESTAMP FROM workspaces w CROSS JOIN proxies p;
 INSERT INTO scrape_sites (id,url,created_at) VALUES (501,'http://rebuild.invalid/source',CURRENT_TIMESTAMP);
 INSERT INTO user_scrape_site (workspace_id,scrape_site_id,fetch_mode,created_at) SELECT id,501,'http',CURRENT_TIMESTAMP FROM workspaces;
 INSERT INTO proxy_scrape_site (proxy_id,scrape_site_id) SELECT id,501 FROM proxies;

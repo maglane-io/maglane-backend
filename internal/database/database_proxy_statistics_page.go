@@ -72,12 +72,12 @@ func getProxyStatisticsPageWithDB(db *gorm.DB, workspaceID uint, proxyID uint64,
 		return page, nil
 	}
 
-	keys, err := currentStatisticConfigKeys(db, workspaceID, proxyID)
+	configIDs, keys, err := currentStatisticConfigKeys(db, workspaceID, proxyID)
 	if err != nil {
 		return page, err
 	}
 	sqlite := db.Dialector.Name() == "sqlite"
-	alive := statisticAliveExpr(sqlite)
+	alive, aliveArgs := statisticAliveExpr(sqlite, workspaceID)
 
 	visible := func() *gorm.DB {
 		q := db.Table("proxy_statistics").
@@ -100,7 +100,7 @@ func getProxyStatisticsPageWithDB(db *gorm.DB, workspaceID uint, proxyID uint64,
 			q = q.Where("proxy_statistics.created_at >= ?", now.Add(-time.Duration(query.Hours)*time.Hour).UTC())
 		}
 		if query.Settings != "" {
-			current, vars := statisticCurrentConfigExpr(sqlite, workspaceID, keys)
+			current, vars := statisticCurrentConfigExpr(sqlite, configIDs)
 			if query.Settings == "previous" {
 				current = "NOT (" + current + ")"
 			}
@@ -108,9 +108,9 @@ func getProxyStatisticsPageWithDB(db *gorm.DB, workspaceID uint, proxyID uint64,
 		}
 		if withStatus && query.Status != "" {
 			if query.Status == "alive" {
-				q = q.Where(alive, workspaceID)
+				q = q.Where(alive, aliveArgs...)
 			} else {
-				q = q.Where("NOT ("+alive+")", workspaceID)
+				q = q.Where("NOT ("+alive+")", aliveArgs...)
 			}
 		}
 		return q
@@ -121,7 +121,7 @@ func getProxyStatisticsPageWithDB(db *gorm.DB, workspaceID uint, proxyID uint64,
 		Alive int64
 		Dead  int64
 	}
-	verdicts := filtered(false).Select(alive+" AS ok", workspaceID)
+	verdicts := filtered(false).Select(alive+" AS ok", aliveArgs...)
 	if err := db.Table("(?) AS verdicts", verdicts).
 		Select("COALESCE(SUM(CASE WHEN ok THEN 1 ELSE 0 END), 0) AS alive, COALESCE(SUM(CASE WHEN ok THEN 0 ELSE 1 END), 0) AS dead").
 		Scan(&counts).Error; err != nil {
@@ -144,35 +144,50 @@ func getProxyStatisticsPageWithDB(db *gorm.DB, workspaceID uint, proxyID uint64,
 		return page, nil
 	}
 
-	// Page of ids in display order, then the full rows for just that page.
+	// Page of (created_at, id) keys in display order, then the full rows for just that page.
 	ordered := filtered(true).
 		Joins("LEFT JOIN protocols pr ON pr.id = proxy_statistics.protocol_id").
 		Joins("LEFT JOIN anonymity_levels al ON al.id = proxy_statistics.level_id").
 		Joins("LEFT JOIN judges jd ON jd.id = proxy_statistics.judge_id")
 	if query.Sort == "response" {
-		ordered = ordered.Select("proxy_statistics.id AS id, "+alive+" AS ok", workspaceID)
+		ordered = ordered.Select("proxy_statistics.id AS id, proxy_statistics.created_at AS created_at, "+alive+" AS ok", aliveArgs...)
 	} else {
-		ordered = ordered.Select("proxy_statistics.id AS id")
+		ordered = ordered.Select("proxy_statistics.id AS id, proxy_statistics.created_at AS created_at")
 	}
-	var idRows []struct{ ID uint64 }
+	var idRows []struct {
+		ID        uint64
+		CreatedAt time.Time
+	}
 	if err := orderProxyStatistics(ordered, query).Limit(query.PageSize).Offset((query.Page - 1) * query.PageSize).Scan(&idRows).Error; err != nil {
 		return page, err
 	}
-	ids := make([]uint64, 0, len(idRows))
-	for _, row := range idRows {
-		ids = append(ids, row.ID)
-	}
-	if len(ids) == 0 {
+	if len(idRows) == 0 {
 		return page, nil
 	}
 	var rows []domain.ProxyStatistic
-	if err := db.Model(&domain.ProxyStatistic{}).Preload("Protocol").Preload("Level").Preload("Judge").
-		Where("id IN ?", ids).Find(&rows).Error; err != nil {
+	fetch := db.Model(&domain.ProxyStatistic{}).Preload("Protocol").Preload("Level").Preload("Judge")
+	if sqlite {
+		ids := make([]uint64, len(idRows))
+		for i, row := range idRows {
+			ids[i] = row.ID
+		}
+		fetch = fetch.Where("id IN ?", ids)
+	} else {
+		pairs := make([][]any, len(idRows))
+		for i, row := range idRows {
+			pairs[i] = []any{row.CreatedAt, row.ID}
+		}
+		fetch = fetch.Where("(created_at, id) IN ?", pairs)
+	}
+	if err := fetch.Find(&rows).Error; err != nil {
 		return page, err
 	}
-	position := make(map[uint64]int, len(ids))
-	for i, id := range ids {
-		position[id] = i
+	if err := evidence.HydrateProxyStatistics(db, rows); err != nil {
+		return page, err
+	}
+	position := make(map[uint64]int, len(idRows))
+	for i, row := range idRows {
+		position[row.ID] = i
 	}
 	sort.Slice(rows, func(i, j int) bool { return position[rows[i].ID] < position[rows[j].ID] })
 	page.Statistics = workspaceStatistics(rows, workspaceID, keys)
@@ -233,54 +248,66 @@ func loadStatisticFilterOptions(visible func() *gorm.DB, options *dto.ProxyStati
 }
 
 // statisticAliveExpr is this workspace's verdict for a check: its own evidence
-// when the row carries attribution, otherwise the physical result. It takes the
-// workspace id as its only parameter.
-func statisticAliveExpr(sqlite bool) string {
-	if sqlite {
-		return "CASE WHEN COALESCE(json_array_length(proxy_statistics.check_evidence), 0) = 0 THEN proxy_statistics.alive " +
-			"ELSE EXISTS (SELECT 1 FROM json_each(proxy_statistics.check_evidence) e WHERE json_extract(e.value, '$.workspace_id') = ? AND json_extract(e.value, '$.alive') = 1) END"
-	}
-	return "CASE WHEN COALESCE(jsonb_array_length(proxy_statistics.check_evidence), 0) = 0 THEN proxy_statistics.alive " +
-		"ELSE proxy_statistics.check_evidence @> jsonb_build_array(jsonb_build_object('workspace_id', CAST(? AS bigint), 'alive', true)) END"
+// when the row carries attribution, otherwise the physical result.
+func statisticAliveExpr(sqlite bool, workspaceID uint) (string, []any) {
+	return evidence.WorkspaceStatisticAliveExprSQL(sqlite, "proxy_statistics", workspaceID)
 }
 
 // statisticCurrentConfigExpr matches checks made with a configuration that is
 // still current for their protocol in this workspace. Legacy rows have no
-// configuration key and never match.
-func statisticCurrentConfigExpr(sqlite bool, workspaceID uint, keys map[int]string) (string, []any) {
-	if len(keys) == 0 {
+// configuration ID and never match.
+func statisticCurrentConfigExpr(sqlite bool, configIDs map[int]int32) (string, []any) {
+	if len(configIDs) == 0 {
 		return "1 = 0", nil
 	}
-	protocols := make([]int, 0, len(keys))
-	for protocolID := range keys {
-		protocols = append(protocols, protocolID)
+	protocols := make([]int, 0, len(configIDs))
+	for protocolID, configID := range configIDs {
+		if configID > 0 {
+			protocols = append(protocols, protocolID)
+		}
+	}
+	if len(protocols) == 0 {
+		return "1 = 0", nil
 	}
 	sort.Ints(protocols)
 	parts := make([]string, 0, len(protocols))
-	vars := make([]any, 0, len(protocols)*3)
+	vars := make([]any, 0, len(protocols)*5)
 	for _, protocolID := range protocols {
-		if sqlite {
-			parts = append(parts, "(proxy_statistics.protocol_id = ? AND EXISTS (SELECT 1 FROM json_each(proxy_statistics.check_evidence) e WHERE json_extract(e.value, '$.workspace_id') = ? AND json_extract(e.value, '$.config_key') = ?))")
-		} else {
-			parts = append(parts, "(proxy_statistics.protocol_id = ? AND proxy_statistics.check_evidence @> jsonb_build_array(jsonb_build_object('workspace_id', CAST(? AS bigint), 'config_key', CAST(? AS text))))")
-		}
-		vars = append(vars, protocolID, workspaceID, keys[protocolID])
+		expr, exprVars := evidence.WorkspaceStatisticConfigMatchExprSQL(sqlite, "proxy_statistics", protocolID, configIDs[protocolID])
+		parts = append(parts, expr)
+		vars = append(vars, exprVars...)
 	}
 	return "(" + strings.Join(parts, " OR ") + ")", vars
 }
 
-// currentStatisticConfigKeys maps each protocol to the configuration key of
-// this workspace's current check for the proxy.
-func currentStatisticConfigKeys(db *gorm.DB, workspaceID uint, proxyID uint64) (map[int]string, error) {
+// currentStatisticConfigKeys maps each protocol to the configuration ID and
+// configuration key of this workspace's current check for the proxy.
+func currentStatisticConfigKeys(db *gorm.DB, workspaceID uint, proxyID uint64) (map[int]int32, map[int]string, error) {
 	var current []domain.ProxyLatestStatistic
 	if err := evidence.CurrentLatestStatistics(db, workspaceID).Where("pls.proxy_id = ?", proxyID).Find(&current).Error; err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	configIDs := make(map[int]int32, len(current))
+	idList := make([]int32, 0, len(current))
+	for _, latest := range current {
+		if latest.ConfigID > 0 {
+			configIDs[latest.ProtocolID] = latest.ConfigID
+			idList = append(idList, latest.ConfigID)
+		}
+	}
+	configs, err := evidence.LoadCheckerConfigMapByIDs(db, idList)
+	if err != nil {
+		return nil, nil, err
 	}
 	keys := make(map[int]string, len(current))
 	for _, latest := range current {
-		keys[latest.ProtocolID] = latest.ConfigKey
+		if latest.ConfigID > 0 {
+			keys[latest.ProtocolID] = configs[latest.ConfigID].ConfigKey
+		} else {
+			keys[latest.ProtocolID] = ""
+		}
 	}
-	return keys, nil
+	return configIDs, keys, nil
 }
 
 // workspaceStatistics maps stored checks to this workspace's view: its verdict

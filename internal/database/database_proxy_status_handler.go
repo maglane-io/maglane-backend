@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"maglane/internal/domain"
+	"maglane/internal/evidence"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -13,7 +14,7 @@ import (
 
 type proxyProtocolKey struct {
 	WorkspaceID uint
-	ConfigKey   string
+	ConfigID    int32
 	ProxyID     uint64
 	ProtocolID  int
 }
@@ -23,7 +24,11 @@ func updateProxyStatusCaches(tx *gorm.DB, stats []domain.ProxyStatistic) error {
 		return fmt.Errorf("proxy status: database connection was not initialised")
 	}
 
-	latestEntries, proxyIDs := latestProxyStatusEntries(stats)
+	configIDs, err := resolveStatEvidenceConfigIDs(tx, stats)
+	if err != nil {
+		return err
+	}
+	latestEntries, proxyIDs := latestProxyStatusEntries(stats, configIDs)
 	if len(latestEntries) == 0 {
 		return nil
 	}
@@ -39,7 +44,19 @@ func updateProxyStatusCaches(tx *gorm.DB, stats []domain.ProxyStatistic) error {
 	return upsertProxyOverallStatuses(tx, proxyIDs)
 }
 
-func latestProxyStatusEntries(stats []domain.ProxyStatistic) ([]domain.ProxyLatestStatistic, []uint64) {
+func resolveStatEvidenceConfigIDs(tx *gorm.DB, stats []domain.ProxyStatistic) (map[evidence.CheckerConfigKey]int32, error) {
+	var keys []evidence.CheckerConfigKey
+	for i := range stats {
+		for _, ev := range stats[i].CheckEvidence {
+			if ev.WorkspaceID != 0 && ev.ConfigKey != "" {
+				keys = append(keys, evidence.CheckerConfigKey{WorkspaceID: ev.WorkspaceID, ConfigKey: ev.ConfigKey})
+			}
+		}
+	}
+	return evidence.EnsureCheckerConfigIDs(tx, keys)
+}
+
+func latestProxyStatusEntries(stats []domain.ProxyStatistic, configIDs map[evidence.CheckerConfigKey]int32) ([]domain.ProxyLatestStatistic, []uint64) {
 	if len(stats) == 0 {
 		return nil, nil
 	}
@@ -81,13 +98,17 @@ func latestProxyStatusEntries(stats []domain.ProxyStatistic) ([]domain.ProxyLate
 			}
 			proxyIDSet[stat.ProxyID] = struct{}{}
 		}
-		for _, evidence := range stat.CheckEvidence {
-			if evidence.WorkspaceID == 0 || evidence.ConfigKey == "" {
+		for _, ev := range stat.CheckEvidence {
+			if ev.WorkspaceID == 0 || ev.ConfigKey == "" {
 				continue
 			}
-			scopedKey := proxyProtocolKey{ProxyID: stat.ProxyID, ProtocolID: stat.ProtocolID, WorkspaceID: evidence.WorkspaceID, ConfigKey: evidence.ConfigKey}
+			cfgID := configIDs[evidence.CheckerConfigKey{WorkspaceID: ev.WorkspaceID, ConfigKey: ev.ConfigKey}]
+			if cfgID <= 0 {
+				continue
+			}
+			scopedKey := proxyProtocolKey{ProxyID: stat.ProxyID, ProtocolID: stat.ProtocolID, WorkspaceID: ev.WorkspaceID, ConfigID: cfgID}
 			scoped := entry
-			scoped.WorkspaceID, scoped.ConfigKey, scoped.Alive = evidence.WorkspaceID, evidence.ConfigKey, evidence.Alive
+			scoped.WorkspaceID, scoped.ConfigID, scoped.ConfigKey, scoped.Alive = ev.WorkspaceID, cfgID, ev.ConfigKey, ev.Alive
 			if existing, ok := latest[scopedKey]; !ok || isNewerLatestStat(scoped, existing) {
 				latest[scopedKey] = scoped
 			}
@@ -109,8 +130,8 @@ func latestProxyStatusEntries(stats []domain.ProxyStatistic) ([]domain.ProxyLate
 		if a.WorkspaceID != b.WorkspaceID {
 			return a.WorkspaceID < b.WorkspaceID
 		}
-		if a.ConfigKey != b.ConfigKey {
-			return a.ConfigKey < b.ConfigKey
+		if a.ConfigID != b.ConfigID {
+			return a.ConfigID < b.ConfigID
 		}
 		if a.ProxyID != b.ProxyID {
 			return a.ProxyID < b.ProxyID
@@ -145,7 +166,7 @@ func upsertProxyLatestStatistics(tx *gorm.DB, entries []domain.ProxyLatestStatis
 	return tx.Clauses(clause.OnConflict{
 		Columns: []clause.Column{
 			{Name: "workspace_id"},
-			{Name: "config_key"},
+			{Name: "config_id"},
 			{Name: "proxy_id"},
 			{Name: "protocol_id"},
 		},
@@ -158,7 +179,6 @@ func upsertProxyLatestStatistics(tx *gorm.DB, entries []domain.ProxyLatestStatis
 			"level_id":           gorm.Expr("excluded.level_id"),
 			"judge_id":           gorm.Expr("excluded.judge_id"),
 			"checked_at":         gorm.Expr("excluded.checked_at"),
-			"updated_at":         gorm.Expr("CURRENT_TIMESTAMP"),
 		}),
 		Where: clause.Where{Exprs: []clause.Expression{
 			clause.Expr{

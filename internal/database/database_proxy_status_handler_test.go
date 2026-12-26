@@ -24,7 +24,7 @@ func TestLatestProxyStatusEntriesCopiesListSummaryFields(t *testing.T) {
 			JudgeID:      judgeID,
 			CreatedAt:    checkedAt,
 		},
-	})
+	}, nil)
 
 	if len(entries) != 1 {
 		t.Fatalf("latest entries = %d, want 1", len(entries))

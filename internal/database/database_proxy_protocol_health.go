@@ -6,6 +6,7 @@ import (
 
 	"maglane/internal/api/dto"
 	"maglane/internal/domain"
+	"maglane/internal/evidence"
 
 	"gorm.io/gorm"
 )
@@ -81,10 +82,10 @@ func proxyProtocolHealth(db *gorm.DB, workspaceID uint, proxyID uint64, current 
 // falls back to every check this workspace can see.
 func recentProtocolVerdicts(db *gorm.DB, sqlite bool, workspaceID uint, proxyID uint64, entry domain.ProxyLatestStatistic) ([]bool, error) {
 	query := db.Table("proxy_statistics").
-		Select("proxy_statistics.id", "proxy_statistics.alive", "proxy_statistics.check_evidence", "proxy_statistics.created_at").
+		Select("proxy_statistics.id", "proxy_statistics.alive", "proxy_statistics.evidence_id", "proxy_statistics.evidence_ids", "proxy_statistics.created_at").
 		Where("proxy_statistics.proxy_id = ? AND proxy_statistics.protocol_id = ?", proxyID, entry.ProtocolID)
-	if entry.ConfigKey != "" {
-		expr, vars := statisticCurrentConfigExpr(sqlite, workspaceID, map[int]string{entry.ProtocolID: entry.ConfigKey})
+	if entry.ConfigID > 0 {
+		expr, vars := statisticCurrentConfigExpr(sqlite, map[int]int32{entry.ProtocolID: entry.ConfigID})
 		query = query.Where(expr, vars...)
 	} else {
 		query = filterWorkspaceStatisticEvidence(query, workspaceID)
@@ -94,11 +95,39 @@ func recentProtocolVerdicts(db *gorm.DB, sqlite bool, workspaceID uint, proxyID 
 		return nil, err
 	}
 	verdicts := make([]bool, len(rows))
+	if entry.ConfigID > 0 {
+		for index, row := range rows {
+			alive := row.Alive
+			if row.EvidenceID != nil {
+				if *row.EvidenceID == entry.ConfigID {
+					alive = true
+				} else if *row.EvidenceID == -entry.ConfigID {
+					alive = false
+				}
+			} else {
+				for _, v := range row.EvidenceIDs {
+					if v == entry.ConfigID {
+						alive = true
+						break
+					}
+					if v == -entry.ConfigID {
+						alive = false
+						break
+					}
+				}
+			}
+			verdicts[len(rows)-1-index] = alive
+		}
+		return verdicts, nil
+	}
+	if err := evidence.HydrateProxyStatistics(db, rows); err != nil {
+		return nil, err
+	}
 	for index, row := range rows {
 		alive := row.Alive
-		for _, evidence := range row.CheckEvidence {
-			if evidence.WorkspaceID == workspaceID {
-				alive = evidence.Alive
+		for _, ev := range row.CheckEvidence {
+			if ev.WorkspaceID == workspaceID {
+				alive = ev.Alive
 				break
 			}
 		}

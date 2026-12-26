@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"maglane/internal/domain"
+	"maglane/internal/evidence"
 
 	"gorm.io/gorm"
 )
@@ -86,47 +87,40 @@ func TestPruneProxyStatisticResponseBodies_PrunesOldBodiesOnly(t *testing.T) {
 	proxy, protocol, judge := createProxyStatisticRetentionFixture(t, db)
 	now := time.Now().UTC()
 
-	oldWithBody := domain.ProxyStatistic{
-		Alive:        true,
-		Attempt:      1,
-		ResponseTime: 140,
-		ResponseBody: "old-body",
-		ProtocolID:   protocol.ID,
-		ProxyID:      proxy.ID,
-		JudgeID:      judge.ID,
-		CreatedAt:    now.Add(-20 * 24 * time.Hour),
+	rows := []domain.ProxyStatistic{
+		{
+			Alive:        true,
+			Attempt:      1,
+			ResponseTime: 140,
+			ResponseBody: "old-body",
+			ProtocolID:   protocol.ID,
+			ProxyID:      proxy.ID,
+			JudgeID:      judge.ID,
+			CreatedAt:    now.Add(-20 * 24 * time.Hour),
+		},
+		{
+			Alive:        false,
+			Attempt:      2,
+			ResponseTime: 900,
+			ResponseBody: "",
+			ProtocolID:   protocol.ID,
+			ProxyID:      proxy.ID,
+			JudgeID:      judge.ID,
+			CreatedAt:    now.Add(-18 * 24 * time.Hour),
+		},
+		{
+			Alive:        true,
+			Attempt:      1,
+			ResponseTime: 90,
+			ResponseBody: "recent-body",
+			ProtocolID:   protocol.ID,
+			ProxyID:      proxy.ID,
+			JudgeID:      judge.ID,
+			CreatedAt:    now.Add(-2 * 24 * time.Hour),
+		},
 	}
-	if err := db.Create(&oldWithBody).Error; err != nil {
-		t.Fatalf("create old statistic with body: %v", err)
-	}
-
-	oldWithoutBody := domain.ProxyStatistic{
-		Alive:        false,
-		Attempt:      2,
-		ResponseTime: 900,
-		ResponseBody: "",
-		ProtocolID:   protocol.ID,
-		ProxyID:      proxy.ID,
-		JudgeID:      judge.ID,
-		CreatedAt:    now.Add(-18 * 24 * time.Hour),
-	}
-	if err := db.Create(&oldWithoutBody).Error; err != nil {
-		t.Fatalf("create old statistic without body: %v", err)
-	}
-
-	recentWithBody := domain.ProxyStatistic{
-		Alive:        true,
-		Attempt:      1,
-		ResponseTime: 90,
-		ResponseBody: "recent-body",
-		ProtocolID:   protocol.ID,
-		ProxyID:      proxy.ID,
-		JudgeID:      judge.ID,
-		CreatedAt:    now.Add(-2 * 24 * time.Hour),
-	}
-	if err := db.Create(&recentWithBody).Error; err != nil {
-		t.Fatalf("create recent statistic with body: %v", err)
-	}
+	createTestProxyStatistics(t, db, rows)
+	oldWithBody, oldWithoutBody, recentWithBody := rows[0], rows[1], rows[2]
 
 	pruned, err := PruneProxyStatisticResponseBodies(context.Background(), now.Add(-7*24*time.Hour), 10)
 	if err != nil {
@@ -136,28 +130,37 @@ func TestPruneProxyStatisticResponseBodies_PrunesOldBodiesOnly(t *testing.T) {
 		t.Fatalf("pruned rows = %d, want 1", pruned)
 	}
 
-	var oldWithBodyReloaded domain.ProxyStatistic
-	if err := db.First(&oldWithBodyReloaded, oldWithBody.ID).Error; err != nil {
-		t.Fatalf("reload oldWithBody: %v", err)
+	var reloaded []domain.ProxyStatistic
+	if err := db.Where("id IN ?", []uint64{oldWithBody.ID, oldWithoutBody.ID, recentWithBody.ID}).Order("id ASC").Find(&reloaded).Error; err != nil {
+		t.Fatalf("reload statistics: %v", err)
 	}
-	if oldWithBodyReloaded.ResponseBody != "" {
-		t.Fatalf("old response body = %q, want empty", oldWithBodyReloaded.ResponseBody)
+	if err := evidence.HydrateProxyStatistics(db, reloaded); err != nil {
+		t.Fatalf("hydrate statistics: %v", err)
+	}
+	byID := make(map[uint64]domain.ProxyStatistic, len(reloaded))
+	for _, r := range reloaded {
+		byID[r.ID] = r
+	}
+	if byID[oldWithBody.ID].ResponseBody != "" || byID[oldWithBody.ID].ResponseBodyID != nil {
+		t.Fatalf("old response body = %q (id=%v), want empty", byID[oldWithBody.ID].ResponseBody, byID[oldWithBody.ID].ResponseBodyID)
+	}
+	if byID[oldWithoutBody.ID].ResponseBody != "" {
+		t.Fatalf("old empty response body changed to %q", byID[oldWithoutBody.ID].ResponseBody)
+	}
+	if byID[recentWithBody.ID].ResponseBody != "recent-body" {
+		t.Fatalf("recent response body = %q, want %q", byID[recentWithBody.ID].ResponseBody, "recent-body")
 	}
 
-	var oldWithoutBodyReloaded domain.ProxyStatistic
-	if err := db.First(&oldWithoutBodyReloaded, oldWithoutBody.ID).Error; err != nil {
-		t.Fatalf("reload oldWithoutBody: %v", err)
+	deletedBodies, err := DeleteExpiredProxyResponseBodies(context.Background(), now.Add(-7*24*time.Hour), 10)
+	if err != nil {
+		t.Fatalf("delete expired response bodies: %v", err)
 	}
-	if oldWithoutBodyReloaded.ResponseBody != "" {
-		t.Fatalf("old empty response body changed to %q", oldWithoutBodyReloaded.ResponseBody)
+	if deletedBodies != 1 {
+		t.Fatalf("deleted expired bodies = %d, want 1", deletedBodies)
 	}
-
-	var recentWithBodyReloaded domain.ProxyStatistic
-	if err := db.First(&recentWithBodyReloaded, recentWithBody.ID).Error; err != nil {
-		t.Fatalf("reload recentWithBody: %v", err)
-	}
-	if recentWithBodyReloaded.ResponseBody != "recent-body" {
-		t.Fatalf("recent response body = %q, want %q", recentWithBodyReloaded.ResponseBody, "recent-body")
+	var remainingBodies int64
+	if err := db.Model(&domain.ProxyResponseBody{}).Count(&remainingBodies).Error; err != nil || remainingBodies != 1 {
+		t.Fatalf("remaining response bodies = %d (err=%v), want 1", remainingBodies, err)
 	}
 }
 

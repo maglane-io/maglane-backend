@@ -81,7 +81,7 @@ func TestBuildProxySearchPredicate_AvoidsCastHeavyPredicates(t *testing.T) {
 	if !strings.Contains(sql, "ufi.alive") {
 		t.Fatalf("expected status predicate in %q", sql)
 	}
-	if !strings.Contains(sql, "LOWER(ufi.host) LIKE ?") {
+	if !strings.Contains(sql, "LOWER(COALESCE(ufi.host, '')) LIKE ?") {
 		t.Fatalf("expected hostname predicate in %q", sql)
 	}
 	if !strings.Contains(sql, "proxy_tag_assignments") || !strings.Contains(sql, "pt.name_key LIKE ?") {

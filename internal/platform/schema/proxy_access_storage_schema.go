@@ -74,7 +74,7 @@ func EnsureProxyAccessStorageSchema(db *gorm.DB) error {
 		`ALTER TABLE proxies ALTER COLUMN host SET NOT NULL`,
 		`ALTER TABLE proxies ALTER COLUMN ip_address DROP NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS idx_proxy_addr ON proxies (host, port)`,
-		`CREATE INDEX IF NOT EXISTS idx_proxies_ip_address ON proxies (ip_address)`,
+		`DROP INDEX IF EXISTS idx_proxies_ip_address`,
 	}
 	if legacyIPExists {
 		stmts = append(stmts,

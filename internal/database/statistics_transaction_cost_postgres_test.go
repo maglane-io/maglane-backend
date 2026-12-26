@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"maglane/internal/domain"
+	"maglane/internal/evidence"
 	"maglane/internal/platform/pg"
 	"maglane/internal/platform/schema"
 	testdb "maglane/internal/testkit/db"
@@ -45,8 +46,20 @@ func TestStatisticsTransactionCostPopulatedPostgres(t *testing.T) {
 	if err := db.Create(&judge).Error; err != nil {
 		t.Fatal(err)
 	}
+	var cfgKeys []evidence.CheckerConfigKey
 	for i := 0; i < 8; i++ {
-		if err := db.Create(&domain.Workspace{Name: fmt.Sprintf("Statistics owner %d", i), CheckerGeneration: 1, CheckerHTTPKey: "current-http"}).Error; err != nil {
+		ws := domain.Workspace{Name: fmt.Sprintf("Statistics owner %d", i), CheckerGeneration: 1, CheckerHTTPKey: "current-http"}
+		if err := db.Create(&ws).Error; err != nil {
+			t.Fatal(err)
+		}
+		cfgKeys = append(cfgKeys, evidence.CheckerConfigKey{WorkspaceID: ws.ID, ConfigKey: "current-http"})
+	}
+	cfgIDs, err := evidence.EnsureCheckerConfigIDs(db, cfgKeys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, id := range cfgIDs {
+		if err := db.Model(&domain.Workspace{}).Where("id = ?", k.WorkspaceID).Update("checker_http_config_id", id).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -84,9 +97,9 @@ AND NOT i.indisprimary AND NOT i.indisunique ORDER BY c.relname`).Scan(&indexes)
 		{`INSERT INTO proxies (id,host,ip_address,port,country,estimated_type)
 SELECT n,'192.0.2.1','192.0.2.1',3128,'N/A','N/A' FROM generate_series(1,?::bigint) n`, []any{routes}},
 		{`INSERT INTO proxy_statistic_streams (stream,replay_before,updated_at) VALUES ('checks','',CURRENT_TIMESTAMP)`, nil},
-		{`INSERT INTO proxy_statistics (id,alive,attempt,response_time,response_body,transport_protocol,check_timeout,check_retries,check_evidence,protocol_id,proxy_id,judge_id,created_at)
-SELECT n,TRUE,0,37,'','tcp',1000,0,e.value,1,n,?,? FROM generate_series(1,?::bigint) n
-CROSS JOIN (SELECT jsonb_agg(jsonb_build_object('workspace_id',id,'config_key','current-http','alive',TRUE)) AS value FROM workspaces) e`, []any{judge.ID, seedTime, routes}},
+		{`INSERT INTO proxy_statistics (id,alive,attempt,response_time,transport_protocol,check_timeout,check_retries,evidence_ids,protocol_id,proxy_id,judge_id,created_at)
+SELECT n,TRUE,0,37,'tcp',1000,0,e.value,1,n,?,? FROM generate_series(1,?::bigint) n
+CROSS JOIN (SELECT array_agg(id ORDER BY workspace_id) AS value FROM checker_configs WHERE config_key = 'current-http') e`, []any{judge.ID, seedTime, routes}},
 		{`SELECT setval(pg_get_serial_sequence('proxy_statistics','id'),?::bigint)`, []any{routes}},
 		{`INSERT INTO proxy_statistic_events (stream,event_id,sort_id,created_at)
 SELECT 'checks','1-'||n::text,LPAD('1',20,'0')||'-'||LPAD(n::text,20,'0'),CURRENT_TIMESTAMP FROM generate_series(1,?::bigint) n`, []any{routes}},
@@ -107,8 +120,9 @@ SELECT id,date_trunc('month',?::timestamptz),date_trunc('month',?::timestamptz)+
 SELECT ?,n,'active' FROM generate_series(1,?::bigint) n`, owner, routes).Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := db.Exec(`INSERT INTO proxy_latest_statistics (workspace_id,config_key,transport_protocol,proxy_id,protocol_id,alive,statistic_id,response_time,attempt,judge_id,checked_at,created_at,updated_at)
-SELECT ?,'current-http','tcp',n,1,TRUE,n,37,0,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP FROM generate_series(1,?::bigint) n`, owner, judge.ID, seedTime, routes).Error; err != nil {
+		ownerCfgID := cfgIDs[evidence.CheckerConfigKey{WorkspaceID: uint(owner), ConfigKey: "current-http"}]
+		if err := db.Exec(`INSERT INTO proxy_latest_statistics (workspace_id,config_id,transport_protocol,proxy_id,protocol_id,alive,statistic_id,response_time,attempt,judge_id,checked_at)
+SELECT ?,?,'tcp',n,1,TRUE,n,37,0,?,? FROM generate_series(1,?::bigint) n`, owner, ownerCfgID, judge.ID, seedTime, routes).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -180,7 +194,7 @@ SELECT ?,'current-http','tcp',n,1,TRUE,n,37,0,?,?,CURRENT_TIMESTAMP,CURRENT_TIME
 				statsByWorker[worker] = append(statsByWorker[worker], stat)
 			}
 			start := time.Now()
-			entries, _ := latestProxyStatusEntries(statsByWorker[worker])
+			entries, _ := latestProxyStatusEntries(statsByWorker[worker], cfgIDs)
 			buildMS += float64(time.Since(start).Microseconds()) / 1000
 			if len(entries) != 40_000 {
 				t.Fatal("fixture batch did not expand to 40000 unique existing latest rows", len(entries))
@@ -285,22 +299,38 @@ SELECT ?,'current-http','tcp',n,1,TRUE,n,37,0,?,?,CURRENT_TIMESTAMP,CURRENT_TIME
 // Same atomic effects as the previous order, with the new deterministic latest
 // ordering retained so the comparison isolates usage-row lock placement.
 func insertStatisticsUsageBeforeLatestPrototype(ctx context.Context, db *gorm.DB, stats []domain.ProxyStatistic) error {
-	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	var committedConfigs map[evidence.CheckerConfigKey]int32
+	sqlDB, _ := db.DB()
+	if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		accepted, err := acceptProxyStatisticEvents(tx, stats)
 		if err != nil || len(accepted) == 0 {
 			return err
 		}
+		presetConfigs := lookupCachedCheckerConfigIDs(sqlDB, accepted)
+		configIDs, err := evidence.PrepareProxyStatisticsForInsert(tx, accepted, presetConfigs)
+		if err != nil {
+			return err
+		}
+		committedConfigs = configIDs
 		if err := tx.CreateInBatches(&accepted, CalculateProxyStatisticBatchSize(len(accepted))).Error; err != nil {
 			return err
 		}
 		if err := recordWorkspaceCheckUsage(tx, accepted); err != nil {
 			return err
 		}
-		if err := updateProxyStatusCaches(tx, accepted); err != nil {
+		latestEntries, legacyProxyIDs := latestProxyStatusEntries(accepted, configIDs)
+		if err := upsertProxyLatestStatistics(tx, latestEntries); err != nil {
+			return err
+		}
+		if err := upsertProxyOverallStatuses(tx, legacyProxyIDs); err != nil {
 			return err
 		}
 		return queueProxyReputationRefresh(tx, collectProxyIDsFromStatistics(accepted))
-	})
+	}); err != nil {
+		return err
+	}
+	storeCachedCheckerConfigIDs(sqlDB, committedConfigs)
+	return nil
 }
 
 type statisticsCostQueryLogger struct {

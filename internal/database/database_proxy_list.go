@@ -92,7 +92,11 @@ func GetProxyInfoPageWithFiltersAndOptions(
 
 	filterQuery := buildProxyListFilterQuery(workspaceID, filters)
 	if filterQuery != nil {
-		query = query.Where("ufi.proxy_id IN (?)", filterQuery)
+		if len(filters.ReputationLabels) > 0 {
+			query = query.Where("ufi.proxy_id IN (?)", filterQuery)
+		} else {
+			query = applyProxyListFilterPredicates(query, filters)
+		}
 	}
 
 	rows := make([]dto.ProxyInfoRow, 0)
@@ -117,7 +121,11 @@ func GetProxyInfoPageWithFiltersAndOptions(
 		}
 
 		var total int64
-		if err := pg.DB.Table("(?) AS filtered", filterQuery.Select("ufi.proxy_id").Group("ufi.proxy_id")).Count(&total).Error; err != nil {
+		if len(filters.ReputationLabels) > 0 {
+			if err := pg.DB.Table("(?) AS filtered", filterQuery.Select("ufi.proxy_id").Group("ufi.proxy_id")).Count(&total).Error; err != nil {
+				return proxies, 0
+			}
+		} else if err := filterQuery.Count(&total).Error; err != nil {
 			return proxies, 0
 		}
 		return proxies, total
@@ -127,7 +135,7 @@ func GetProxyInfoPageWithFiltersAndOptions(
 		matchedProxyIDs := buildProxySearchIDQuery(workspaceID, filterQuery, lowerSearch)
 
 		var total int64
-		if err := pg.DB.Table("(?) AS matched", matchedProxyIDs).Count(&total).Error; err != nil {
+		if err := matchedProxyIDs.Session(&gorm.Session{}).Select("*").Count(&total).Error; err != nil {
 			return []dto.ProxyInfo{}, 0
 		}
 
@@ -136,8 +144,13 @@ func GetProxyInfoPageWithFiltersAndOptions(
 		}
 
 		offset := (page - 1) * pageSize
-		if err := query.
-			Joins("JOIN (?) AS matched ON matched.id = ufi.proxy_id", matchedProxyIDs).
+		pageQuery := query
+		if len(filters.ReputationLabels) > 0 {
+			pageQuery = pageQuery.Joins("JOIN (?) AS matched ON matched.id = ufi.proxy_id", matchedProxyIDs)
+		} else {
+			pageQuery = applyProxySearchQueryForWorkspace(pageQuery, workspaceID, lowerSearch)
+		}
+		if err := pageQuery.
 			Offset(offset).
 			Limit(pageSize).
 			Scan(&rows).Error; err != nil {
@@ -277,6 +290,10 @@ func applyProxyPageSort(query *gorm.DB, options ProxyPageQueryOptions) *gorm.DB 
 
 	orderParts := make([]string, 0, len(expressions)+1)
 	for _, expression := range expressions {
+		if expression == "ufi.response_time" {
+			orderParts = append(orderParts, fmt.Sprintf("%s %s", expression, direction))
+			continue
+		}
 		orderParts = append(orderParts, fmt.Sprintf("%s %s NULLS LAST", expression, direction))
 	}
 	orderParts = append(orderParts, "ufi.proxy_id ASC")

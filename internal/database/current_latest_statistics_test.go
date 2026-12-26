@@ -38,6 +38,9 @@ func seedCurrentLatestReadTest(t *testing.T, db *gorm.DB) []domain.Workspace {
 	if err := db.Create(&workspaces).Error; err != nil {
 		t.Fatal(err)
 	}
+	for i := range workspaces {
+		ensureTestWorkspaceConfigIDs(t, db, &workspaces[i])
+	}
 	for _, workspace := range workspaces {
 		if err := db.Create(&domain.WorkspaceJudge{WorkspaceID: workspace.ID, JudgeID: 1}).Error; err != nil {
 			t.Fatal(err)
@@ -70,6 +73,7 @@ func seedCurrentLatestReadTest(t *testing.T, db *gorm.DB) []domain.Workspace {
 		{WorkspaceID: a.ID, ProxyID: 6, ProtocolID: 5, ConfigKey: "future-key"},
 		{WorkspaceID: a.ID, ProxyID: 11, ProtocolID: 4, ConfigKey: ""},
 	} {
+		plan.ConfigID = ensureTestConfigID(t, db, plan.WorkspaceID, plan.ConfigKey)
 		if err := db.Create(&plan).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -79,7 +83,7 @@ func seedCurrentLatestReadTest(t *testing.T, db *gorm.DB) []domain.Workspace {
 		t.Helper()
 		level := int(proxyID%3 + 1)
 		row := domain.ProxyLatestStatistic{WorkspaceID: workspaceID, ProxyID: proxyID, ProtocolID: protocol,
-			ConfigKey: key, TransportProtocol: transport, Alive: alive, ResponseTime: response,
+			ConfigID: ensureTestConfigID(t, db, workspaceID, key), ConfigKey: key, TransportProtocol: transport, Alive: alive, ResponseTime: response,
 			CheckedAt: checked.Add(time.Duration(proxyID) * time.Second), StatisticID: proxyID*10 + uint64(protocol), JudgeID: 1, LevelID: &level}
 		if proxyID == 6 {
 			row.JudgeID = 2 // The assigned-judge predicate still belongs to its caller.
@@ -137,7 +141,7 @@ func TestWorkspaceLatestStatisticsMatchesLegacyEligibility(t *testing.T) {
 						reference = reference.Joins("JOIN user_proxies active_up ON active_up.workspace_id=pls.checking_workspace_id AND active_up.proxy_id=pls.proxy_id AND active_up.state='active'")
 					}
 					var want, got []domain.ProxyLatestStatistic
-					order := "pls.workspace_id,pls.proxy_id,pls.protocol_id,pls.config_key"
+					order := "pls.workspace_id,pls.proxy_id,pls.protocol_id,pls.config_id"
 					if err := reference.Select("pls.*").Order(order).Scan(&want).Error; err != nil {
 						t.Fatal(err)
 					}
@@ -166,7 +170,7 @@ func TestWorkspaceLatestStatisticsMatchesLegacyEligibility(t *testing.T) {
 				t.Fatal(err)
 			}
 			compare(workspaces[0].ID)
-			if err := db.Model(&workspaces[0]).Updates(map[string]any{"checker_dirty": false, "checker_http_key": ""}).Error; err != nil {
+			if err := db.Model(&workspaces[0]).Updates(map[string]any{"checker_dirty": false, "checker_http_key": "", "checker_http_config_id": 0}).Error; err != nil {
 				t.Fatal(err)
 			}
 			compare(workspaces[0].ID)

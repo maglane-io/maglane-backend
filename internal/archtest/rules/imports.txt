@@ -26,7 +26,7 @@ checkpace: domain
 config: platform/envvar
 dashboard: api/dto checkpace domain evidence platform/pg support
 database: alerts api/dto checkerconfig checkpace config domain evidence ipgeolocation jobs/checker/judges platform/pg platform/schema readmodel support support/reputation workspace
-devseed: api/dto checkerconfig config database domain readmodel security support support/reputation
+devseed: api/dto checkerconfig config database domain evidence readmodel security support support/reputation
 domain: api/dto instanceid security
 evidence: domain platform/pg
 geolite: config database domain platform/pg readmodel support
@@ -54,7 +54,7 @@ security: config
 settings: api/dto checkerconfig config database domain jobs/checker/judges judgestore
 support: api/dto config domain instanceid platform/envvar
 support/reputation:
-testkit/db: api/dto domain platform/schema security
+testkit/db: api/dto domain evidence platform/schema security
 tools/movecheck:
 tools/onboarding:
 tools/sqllog:

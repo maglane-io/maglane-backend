@@ -3,7 +3,6 @@ package devseed
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"maglane/internal/checkerconfig"
 	"maglane/internal/config"
 	"maglane/internal/domain"
+	"maglane/internal/evidence"
 	"maglane/internal/readmodel"
 	"maglane/internal/security"
 	"maglane/internal/support/reputation"
@@ -244,17 +244,42 @@ func seedDevelopmentWorkspace(tx *gorm.DB, workspace *domain.Workspace, index in
 	workspace.CheckerConfig = &dto.CheckerSettings{Defaults: dto.CheckerProfileSettings{Protocols: []string{"http", "https", "socks4", "socks5"}, Transport: "tcp", Timeout: 7500, Retries: 2},
 		Rules: []dto.TagCheckerRule{{TagID: tags[0].ID, Mode: "add", Protocols: []string{}, Timeout: new(uint16(3500)), Retries: new(uint8(1))}, {TagID: tags[1].ID, Mode: "replace", Protocols: []string{"http", "https"}}}}
 	snapshot := checkerconfig.Build(*workspace, assignments, judges, config.GetConfig().Checker.StandardHeader)
+	cfgKeys := make([]evidence.CheckerConfigKey, 0, 8)
+	for _, key := range snapshot.Default.Keys {
+		if key != "" {
+			cfgKeys = append(cfgKeys, evidence.CheckerConfigKey{WorkspaceID: workspace.ID, ConfigKey: key})
+		}
+	}
+	for _, proxy := range proxies {
+		for _, key := range snapshot.Plan(proxy.ID).Keys {
+			if key != "" {
+				cfgKeys = append(cfgKeys, evidence.CheckerConfigKey{WorkspaceID: workspace.ID, ConfigKey: key})
+			}
+		}
+	}
+	resolvedConfigs, err := evidence.EnsureCheckerConfigIDs(tx, cfgKeys)
+	if err != nil {
+		return err
+	}
+	configIDByKey := make(map[string]int32, len(resolvedConfigs))
+	for k, id := range resolvedConfigs {
+		configIDByKey[k.ConfigKey] = id
+	}
+	snapshot.ApplyConfigIDs(configIDByKey)
 	workspace.CheckerHTTPKey, workspace.CheckerHTTPSKey = snapshot.Default.Keys[0], snapshot.Default.Keys[1]
 	workspace.CheckerSOCKS4Key, workspace.CheckerSOCKS5Key = snapshot.Default.Keys[2], snapshot.Default.Keys[3]
+	workspace.CheckerHTTPConfigID, workspace.CheckerHTTPSConfigID = snapshot.Default.KeyIDs[0], snapshot.Default.KeyIDs[1]
+	workspace.CheckerSOCKS4ConfigID, workspace.CheckerSOCKS5ConfigID = snapshot.Default.KeyIDs[2], snapshot.Default.KeyIDs[3]
 	workspace.CheckerGeneration, workspace.CheckerRevision, workspace.CheckerFullRevision, workspace.CheckerProjectedRevision = 1, 1, 1, 1
 	if err := tx.Omit(clause.Associations).Save(workspace).Error; err != nil {
 		return err
 	}
 	plans := make([]domain.ProxyCheckerPlan, 0)
 	for _, proxy := range proxies {
-		for p, key := range snapshot.Plan(proxy.ID).Keys {
+		plan := snapshot.Plan(proxy.ID)
+		for p, key := range plan.Keys {
 			if key != snapshot.Default.Keys[p] {
-				plans = append(plans, domain.ProxyCheckerPlan{WorkspaceID: workspace.ID, ProxyID: proxy.ID, ProtocolID: p + 1, ConfigKey: key, Transport: "tcp"})
+				plans = append(plans, domain.ProxyCheckerPlan{WorkspaceID: workspace.ID, ProxyID: proxy.ID, ProtocolID: p + 1, ConfigID: plan.KeyIDs[p], ConfigKey: key, Transport: "tcp"})
 			}
 		}
 	}
@@ -263,7 +288,7 @@ func seedDevelopmentWorkspace(tx *gorm.DB, workspace *domain.Workspace, index in
 			return err
 		}
 	}
-	if err := seedDevelopmentMeasurements(tx, *workspace, proxies, snapshot, levels, options, result); err != nil {
+	if err := seedDevelopmentMeasurements(tx, *workspace, proxies, snapshot, resolvedConfigs, levels, options, result); err != nil {
 		return err
 	}
 	if err := seedDevelopmentTimeline(tx, *workspace, access, options); err != nil {
@@ -282,7 +307,7 @@ func seedDevelopmentWorkspace(tx *gorm.DB, workspace *domain.Workspace, index in
 	return nil
 }
 
-func seedDevelopmentMeasurements(tx *gorm.DB, workspace domain.Workspace, proxies []domain.Proxy, snapshot *checkerconfig.Workspace, levels []domain.AnonymityLevel, options DevelopmentSeedOptions, result *DevelopmentSeedResult) error {
+func seedDevelopmentMeasurements(tx *gorm.DB, workspace domain.Workspace, proxies []domain.Proxy, snapshot *checkerconfig.Workspace, resolvedConfigs map[evidence.CheckerConfigKey]int32, levels []domain.AnonymityLevel, options DevelopmentSeedOptions, result *DevelopmentSeedResult) error {
 	statistics := make([]domain.ProxyStatistic, 0, 1000)
 	latest := make([]domain.ProxyLatestStatistic, 0, len(proxies)*4)
 	overall := make([]domain.ProxyOverallStatus, 0, len(proxies))
@@ -291,15 +316,19 @@ func seedDevelopmentMeasurements(tx *gorm.DB, workspace domain.Workspace, proxie
 		if len(statistics) == 0 {
 			return nil
 		}
+		if _, err := evidence.PrepareProxyStatisticsForInsert(tx, statistics, resolvedConfigs); err != nil {
+			return err
+		}
 		if err := tx.Omit(clause.Associations).CreateInBatches(&statistics, 1000).Error; err != nil {
 			return err
 		}
 		for _, stat := range statistics {
 			if stat.CreatedAt.After(options.Now.Add(-24 * time.Hour)) {
-				latest = append(latest, domain.ProxyLatestStatistic{WorkspaceID: workspace.ID, ConfigKey: stat.CheckEvidence[0].ConfigKey,
+				cfgID := resolvedConfigs[evidence.CheckerConfigKey{WorkspaceID: workspace.ID, ConfigKey: stat.CheckEvidence[0].ConfigKey}]
+				latest = append(latest, domain.ProxyLatestStatistic{WorkspaceID: workspace.ID, ConfigID: cfgID, ConfigKey: stat.CheckEvidence[0].ConfigKey,
 					TransportProtocol: stat.TransportProtocol, ProxyID: stat.ProxyID, ProtocolID: stat.ProtocolID, Alive: stat.Alive,
 					StatisticID: stat.ID, ResponseTime: stat.ResponseTime, Attempt: stat.Attempt, LevelID: stat.LevelID, JudgeID: stat.JudgeID,
-					CheckedAt: stat.CreatedAt, CreatedAt: stat.CreatedAt, UpdatedAt: options.Now})
+					CheckedAt: stat.CreatedAt})
 			}
 		}
 		result.Statistics += len(statistics)
@@ -369,7 +398,7 @@ func seedDevelopmentMeasurements(tx *gorm.DB, workspace domain.Workspace, proxie
 			metrics.FailureStreak = 5
 		}
 		score := reputation.Score(metrics, options.Now, nil)
-		signals, err := json.Marshal(score.Signals)
+		signals, err := domain.EncodeReputationSignals(score.Signals)
 		if err != nil {
 			return err
 		}

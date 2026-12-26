@@ -19,49 +19,40 @@ func EnsureReadModelSchema(db *gorm.DB) error {
 			proxy_id bigint NOT NULL,
 			PRIMARY KEY (workspace_id, proxy_id)
 		)`,
-		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS host varchar(253)`,
-		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS state varchar(16) NOT NULL DEFAULT 'active'`,
-		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS pause_reason varchar(24) NOT NULL DEFAULT ''`,
-		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS ip_address inet`,
-		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS port integer NOT NULL DEFAULT 0`,
-		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS country varchar(56) NOT NULL DEFAULT 'N/A'`,
-		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS country_key varchar(56) NOT NULL DEFAULT 'n/a'`,
-		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS estimated_type varchar(20) NOT NULL DEFAULT 'N/A'`,
-		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS type_key varchar(20) NOT NULL DEFAULT 'n/a'`,
-		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS anonymity_level varchar(50) NOT NULL DEFAULT 'N/A'`,
-		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS anonymity_key varchar(50) NOT NULL DEFAULT 'n/a'`,
-		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS alive boolean NOT NULL DEFAULT false`,
 		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS latest_check timestamptz NOT NULL DEFAULT '0001-01-01 00:00:00+00'`,
+		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP`,
+		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS port integer NOT NULL DEFAULT 0`,
 		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS response_time integer NOT NULL DEFAULT 0`,
-		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS attempt integer NOT NULL DEFAULT 0`,
 		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS health_overall real`,
 		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS health_http real`,
 		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS health_https real`,
 		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS health_socks4 real`,
 		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS health_socks5 real`,
+		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS reputation_score real`,
+		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS attempt smallint NOT NULL DEFAULT 0`,
+		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS alive boolean NOT NULL DEFAULT false`,
 		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS alive_http boolean NOT NULL DEFAULT false`,
 		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS alive_https boolean NOT NULL DEFAULT false`,
 		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS alive_socks4 boolean NOT NULL DEFAULT false`,
 		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS alive_socks5 boolean NOT NULL DEFAULT false`,
+		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS state varchar(16) NOT NULL DEFAULT 'active'`,
+		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS pause_reason varchar(24) NOT NULL DEFAULT ''`,
+		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS host varchar(253)`,
+		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS ip_address inet`,
+		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS country varchar(56) NOT NULL DEFAULT 'N/A'`,
+		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS estimated_type varchar(20) NOT NULL DEFAULT 'N/A'`,
+		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS anonymity_level varchar(50) NOT NULL DEFAULT 'N/A'`,
 		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS reputation_label varchar(16) NOT NULL DEFAULT 'unknown'`,
-		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS reputation_score real`,
-		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP`,
-		`ALTER TABLE user_proxy_filter_indexes ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP`,
+		// Drop retired shadow columns. Their dependent legacy indexes drop automatically.
+		`ALTER TABLE user_proxy_filter_indexes DROP COLUMN IF EXISTS country_key`,
+		`ALTER TABLE user_proxy_filter_indexes DROP COLUMN IF EXISTS type_key`,
+		`ALTER TABLE user_proxy_filter_indexes DROP COLUMN IF EXISTS anonymity_key`,
+		`ALTER TABLE user_proxy_filter_indexes DROP COLUMN IF EXISTS created_at`,
 		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_recent_active ON user_proxy_filter_indexes (workspace_id, alive DESC, latest_check DESC, proxy_id ASC) WHERE state = 'active'`,
-		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_user_alive_latest ON user_proxy_filter_indexes (workspace_id, alive, latest_check DESC)`,
-		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_user_country ON user_proxy_filter_indexes (workspace_id, country_key)`,
-		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_user_type ON user_proxy_filter_indexes (workspace_id, type_key)`,
-		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_user_reputation ON user_proxy_filter_indexes (workspace_id, reputation_label, reputation_score DESC)`,
-		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_proxy_id ON user_proxy_filter_indexes (proxy_id)`,
-		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_host ON user_proxy_filter_indexes (host)`,
-		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_ip_address ON user_proxy_filter_indexes (ip_address)`,
-		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_ip_address_gist ON user_proxy_filter_indexes USING gist (ip_address inet_ops)`,
-		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_port ON user_proxy_filter_indexes (port)`,
-		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_anonymity_key ON user_proxy_filter_indexes (anonymity_key)`,
-		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_alive_http ON user_proxy_filter_indexes (alive_http)`,
-		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_alive_https ON user_proxy_filter_indexes (alive_https)`,
-		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_alive_socks4 ON user_proxy_filter_indexes (alive_socks4)`,
-		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_alive_socks5 ON user_proxy_filter_indexes (alive_socks5)`,
+		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_user_country ON user_proxy_filter_indexes (workspace_id, LOWER(country))`,
+		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_user_type ON user_proxy_filter_indexes (workspace_id, LOWER(estimated_type))`,
+		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_user_anonymity ON user_proxy_filter_indexes (workspace_id, LOWER(anonymity_level))`,
+		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_user_response_time ON user_proxy_filter_indexes (workspace_id, response_time ASC, proxy_id ASC)`,
 		`CREATE TABLE IF NOT EXISTS user_scrape_source_stats (
 			workspace_id bigint NOT NULL,
 			scrape_site_id bigint NOT NULL,
@@ -88,7 +79,81 @@ func EnsureReadModelSchema(db *gorm.DB) error {
 		}
 	}
 
+	if err := alterColumnTypesIfNeededPostgres(db, "user_proxy_filter_indexes", []columnTypeSpec{
+		{"health_overall", "real", "health_overall::real"},
+		{"health_http", "real", "health_http::real"},
+		{"health_https", "real", "health_https::real"},
+		{"health_socks4", "real", "health_socks4::real"},
+		{"health_socks5", "real", "health_socks5::real"},
+		{"reputation_score", "real", "reputation_score::real"},
+	}); err != nil {
+		return fmt.Errorf("read model schema: narrow health/reputation columns: %w", err)
+	}
+
+	if err := dropRetiredProxyFilterIndexes(db); err != nil {
+		return err
+	}
+
 	return removeDuplicateProxyFilterIndexes(db)
+}
+
+// dropRetiredProxyFilterIndexes drops only known legacy Maglane-managed
+// redundant/unscoped indexes on user_proxy_filter_indexes whose physical
+// definition matches the retired legacy shape, leaving custom, unique,
+// predicate, clustered, or constraint-backed indexes untouched.
+func dropRetiredProxyFilterIndexes(db *gorm.DB) error {
+	var indexes []struct{ SchemaName, IndexName string }
+	if err := db.Raw(`
+WITH retired(name, def_suffix) AS (VALUES
+	('idx_user_proxy_filter_user_alive_latest', ' USING btree (workspace_id, alive, latest_check DESC)'),
+	('idx_workspace_proxy_filter_alive_latest', ' USING btree (workspace_id, alive, latest_check DESC)'),
+	('idx_user_proxy_filter_user_reputation', ' USING btree (workspace_id, reputation_label, reputation_score DESC)'),
+	('idx_workspace_proxy_filter_reputation', ' USING btree (workspace_id, reputation_label, reputation_score DESC)'),
+	('idx_user_proxy_filter_proxy_id', ' USING btree (proxy_id)'),
+	('idx_user_proxy_filter_indexes_proxy_id', ' USING btree (proxy_id)'),
+	('idx_user_proxy_filter_host', ' USING btree (host)'),
+	('idx_user_proxy_filter_indexes_host', ' USING btree (host)'),
+	('idx_user_proxy_filter_host_search_trgm', ' USING gin (lower((COALESCE(host, ''''::character varying))::text) gin_trgm_ops)'),
+	('idx_user_proxy_filter_ip_address', ' USING btree (ip_address)'),
+	('idx_user_proxy_filter_indexes_ip_address', ' USING btree (ip_address)'),
+	('idx_user_proxy_filter_ip_address_gist', ' USING gist (ip_address inet_ops)'),
+	('idx_user_proxy_filter_port', ' USING btree (port)'),
+	('idx_user_proxy_filter_indexes_port', ' USING btree (port)'),
+	('idx_user_proxy_filter_indexes_state', ' USING btree (state)'),
+	('idx_user_proxy_filter_indexes_response_time', ' USING btree (response_time)'),
+	('idx_user_proxy_filter_alive_http', ' USING btree (alive_http)'),
+	('idx_user_proxy_filter_indexes_alive_http', ' USING btree (alive_http)'),
+	('idx_user_proxy_filter_alive_https', ' USING btree (alive_https)'),
+	('idx_user_proxy_filter_indexes_alive_http_s', ' USING btree (alive_https)'),
+	('idx_user_proxy_filter_alive_socks4', ' USING btree (alive_socks4)'),
+	('idx_user_proxy_filter_indexes_alive_socks4', ' USING btree (alive_socks4)'),
+	('idx_user_proxy_filter_alive_socks5', ' USING btree (alive_socks5)'),
+	('idx_user_proxy_filter_indexes_alive_socks5', ' USING btree (alive_socks5)')
+)
+SELECT ns.nspname AS schema_name, cls.relname AS index_name
+FROM retired r
+JOIN pg_index idx ON idx.indrelid = 'user_proxy_filter_indexes'::regclass
+JOIN pg_class cls ON cls.oid = idx.indexrelid AND cls.relname = r.name
+JOIN pg_namespace ns ON ns.oid = cls.relnamespace
+WHERE cls.relkind = 'i'
+	AND cls.reloptions IS NULL
+	AND NOT idx.indisprimary
+	AND NOT idx.indisreplident
+	AND NOT idx.indisclustered
+	AND NOT idx.indisunique
+	AND NOT idx.indisexclusion
+	AND idx.indpred IS NULL
+	AND NOT EXISTS (SELECT 1 FROM pg_constraint con WHERE con.conindid = idx.indexrelid)
+	AND substring(pg_get_indexdef(idx.indexrelid) FROM ' USING .*$') = r.def_suffix
+ORDER BY cls.relname`).Scan(&indexes).Error; err != nil {
+		return fmt.Errorf("read model schema: inspect retired indexes: %w", err)
+	}
+	for _, index := range indexes {
+		if err := db.Exec("DROP INDEX IF EXISTS " + pg.QuoteIdentifier(index.SchemaName) + "." + pg.QuoteIdentifier(index.IndexName)).Error; err != nil {
+			return fmt.Errorf("read model schema: drop retired index %s: %w", index.IndexName, err)
+		}
+	}
+	return nil
 }
 
 // Earlier GORM tags and the explicit schema used different names for these
@@ -98,19 +163,8 @@ func removeDuplicateProxyFilterIndexes(db *gorm.DB) error {
 	var indexes []struct{ SchemaName, IndexName string }
 	if err := db.Raw(`
 WITH candidates(legacy_name, canonical_name) AS (VALUES
-	('idx_workspace_proxy_filter_alive_latest', 'idx_user_proxy_filter_user_alive_latest'),
 	('idx_workspace_proxy_filter_country', 'idx_user_proxy_filter_user_country'),
-	('idx_workspace_proxy_filter_type', 'idx_user_proxy_filter_user_type'),
-	('idx_workspace_proxy_filter_reputation', 'idx_user_proxy_filter_user_reputation'),
-	('idx_user_proxy_filter_indexes_proxy_id', 'idx_user_proxy_filter_proxy_id'),
-	('idx_user_proxy_filter_indexes_host', 'idx_user_proxy_filter_host'),
-	('idx_user_proxy_filter_indexes_ip_address', 'idx_user_proxy_filter_ip_address'),
-	('idx_user_proxy_filter_indexes_port', 'idx_user_proxy_filter_port'),
-	('idx_user_proxy_filter_indexes_anonymity_key', 'idx_user_proxy_filter_anonymity_key'),
-	('idx_user_proxy_filter_indexes_alive_http', 'idx_user_proxy_filter_alive_http'),
-	('idx_user_proxy_filter_indexes_alive_http_s', 'idx_user_proxy_filter_alive_https'),
-	('idx_user_proxy_filter_indexes_alive_socks4', 'idx_user_proxy_filter_alive_socks4'),
-	('idx_user_proxy_filter_indexes_alive_socks5', 'idx_user_proxy_filter_alive_socks5')
+	('idx_workspace_proxy_filter_type', 'idx_user_proxy_filter_user_type')
 )
 SELECT ns.nspname AS schema_name, old_class.relname AS index_name
 FROM candidates c
