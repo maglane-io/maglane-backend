@@ -112,6 +112,13 @@ func TestViewBuildsOnceThenServesFromTheSnapshotPostgres(t *testing.T) {
 	if status == nil || protocols == nil || status.Alive != *cold.AliveCount() || status.Dead == 0 || status.Unchecked == 0 {
 		t.Fatalf("status counts: %+v, alive %d", status, *cold.AliveCount())
 	}
+	aliveInCountries := int64(0)
+	for _, country := range cold.AliveByCountry() {
+		aliveInCountries += int64(country.Count)
+	}
+	if aliveInCountries != status.Alive {
+		t.Fatalf("countries have %d alive routes, the status count %d", aliveInCountries, status.Alive)
+	}
 	for name, count := range map[string]struct {
 		got   int64
 		where string

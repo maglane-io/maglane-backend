@@ -221,6 +221,7 @@ func deleteWorkspaceOwnedResources(tx *gorm.DB, workspaceIDs []uint) error {
 		&domain.WorkspaceScrapeSite{},
 		&domain.WorkspaceJudge{},
 		&domain.RotatingProxy{},
+		&domain.RotatorTraffic{},
 		&domain.ProxyHistory{},
 		&domain.ProxySnapshot{},
 		&domain.WorkspaceUsagePeriod{},

@@ -48,6 +48,7 @@ func DefaultMigrations() []any {
 		domain.UserProxyFilterIndex{},
 		domain.UserScrapeSourceStat{},
 		domain.RotatingProxy{},
+		domain.RotatorTraffic{},
 		domain.ProxyHistory{},
 		domain.ProxySnapshot{},
 		domain.ProxyStatistic{},

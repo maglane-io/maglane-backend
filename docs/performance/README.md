@@ -26,6 +26,7 @@ Every file in this directory has a row here. Add a row when adding a note.
 | [checker-noop-writes-2026-10-21.md](checker-noop-writes-2026-10-21.md) | historical | Skip unchanged failure counters and proxy metadata |
 | [checker-owner-fanout-2026-10-31.md](checker-owner-fanout-2026-10-31.md) | historical | Share judge picks and stop rewriting dead-route streaks |
 | [daily-counter-removal-2026-11-15.md](daily-counter-removal-2026-11-15.md) | current | Ingestion without per-route daily check counters |
+| [dashboard-alive-countries-2026-12-26.md](dashboard-alive-countries-2026-12-26.md) | historical | Alive proxies per country in the dashboard scan |
 | [dashboard-boundary-history-2026-10-22.md](dashboard-boundary-history-2026-10-22.md) | historical | Restrict dashboard history to contributing boundary rows |
 | [dashboard-check-counts-2026-10-27.md](dashboard-check-counts-2026-10-27.md) | historical | Dashboard check counts through one ownership join |
 | [dashboard-current-evidence-2026-10-21.md](dashboard-current-evidence-2026-10-21.md) | historical | Dashboard evidence reads and cancellation |
@@ -53,6 +54,7 @@ Every file in this directory has a row here. Add a row when adding a note.
 | [read-model-pair-budget-2026-10-22.md](read-model-pair-budget-2026-10-22.md) | historical | Projection batches at shared-workspace scale |
 | [read-model-projection-2026-10-21.md](read-model-projection-2026-10-21.md) | historical | Bound workspace proxy projection to its candidate evidence |
 | [rotator-current-evidence-2026-10-21.md](rotator-current-evidence-2026-10-21.md) | historical | Rotator current-evidence query scope |
+| [rotator-traffic.md](rotator-traffic.md) | current | Rotator traffic: cost per request, table size and reads |
 | [snapshot-alive-count-2026-10-21.md](snapshot-alive-count-2026-10-21.md) | historical | Count current alive routes before joining ownership |
 | [startup-inventory-2026-10-28.md](startup-inventory-2026-10-28.md) | historical | Select each startup route without expanding shared owners |
 | [statistics-consumer-prefixes-2026-10-22.md](statistics-consumer-prefixes-2026-10-22.md) | historical | Bound statistics consumer transactions by evidence fanout |

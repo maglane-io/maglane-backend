@@ -14,6 +14,7 @@ import (
 
 	"maglane/internal/domain"
 	"maglane/internal/evidence"
+	"maglane/internal/platform/pg"
 	testdb "maglane/internal/testkit/db"
 
 	"gorm.io/gorm"
@@ -116,7 +117,8 @@ func TestSnapshotAliveCountsPreserveCurrentEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			workspaceIDs := []uint{a.ID, b.ID, legacy.ID, legacyShared.ID, dirty.ID, empty.ID, 999}
-			want := map[uint]int64{a.ID: 5, b.ID: 2, legacy.ID: 1, legacyShared.ID: 1, dirty.ID: 0, empty.ID: 0, 999: 0}
+			// Workspaces whose settings are still being applied have no count.
+			want := map[uint]int64{a.ID: 5, b.ID: 2, legacy.ID: 1, legacyShared.ID: 1, empty.ID: 0, 999: 0}
 			assertCounts := func(ids []uint, expected map[uint]int64) {
 				t.Helper()
 				got, err := evidence.AliveProxyCountByWorkspace(db, ids)
@@ -151,7 +153,7 @@ GROUP BY up.workspace_id`, ids, domain.ManagedProxyStateActive).Scan(&reference)
 			if err := db.Model(&a).Update("checker_dirty", true).Error; err != nil {
 				t.Fatal(err)
 			}
-			want[a.ID] = 0
+			delete(want, a.ID)
 			assertCounts(workspaceIDs, want)
 			if err := db.Model(&a).Updates(map[string]any{"checker_dirty": false, "checker_http_key": ""}).Error; err != nil {
 				t.Fatal(err)
@@ -161,9 +163,36 @@ GROUP BY up.workspace_id`, ids, domain.ManagedProxyStateActive).Scan(&reference)
 			if err := db.Model(&legacy).Update("checker_dirty", true).Error; err != nil {
 				t.Fatal(err)
 			}
-			want[legacy.ID] = 0
+			delete(want, legacy.ID)
 			assertCounts(workspaceIDs, want)
 		})
+	}
+}
+
+// A zero sample while settings are applied would show the pool dropping to
+// nothing. A pool that really has no alive route still records its zero.
+func TestSaveProxySnapshotsSkipsUnknownAliveCounts(t *testing.T) {
+	previous := pg.DB
+	pg.DB = testdb.OpenSQLite(t)
+	t.Cleanup(func() { pg.DB = previous })
+	for _, workspace := range []domain.Workspace{
+		{ID: 1, Name: "Empty", CheckerGeneration: 1, CheckerHTTPKey: "key"},
+		{ID: 2, Name: "Applying", CheckerGeneration: 1, CheckerDirty: true, CheckerHTTPKey: "key"},
+	} {
+		if err := pg.DB.Create(&workspace).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := SaveProxySnapshots(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	if err := pg.DB.Model(&domain.ProxySnapshot{}).Order("workspace_id, metric").Select("workspace_id || ' ' || metric || ' ' || count").Scan(&got).Error; err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"1 " + domain.ProxySnapshotMetricAlive + " 0", "1 " + domain.ProxySnapshotMetricScraped + " 0", "2 " + domain.ProxySnapshotMetricScraped + " 0"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("snapshots = %q, want %q", got, want)
 	}
 }
 

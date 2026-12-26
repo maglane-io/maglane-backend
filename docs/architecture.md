@@ -62,6 +62,7 @@ responsibility in these files:
 | List filters and available filter values | [database_proxy_filters.go](../internal/database/database_proxy_filters.go) |
 | Text, tag and IP search | [database_proxy_search.go](../internal/database/database_proxy_search.go) |
 | Dashboard snapshots: on-demand builds, leases and the read path | [internal/dashboard](../internal/dashboard/doc.go) |
+| Rotating-proxy traffic: recording, merging and the read path | [internal/rotatortraffic](../internal/rotatortraffic/doc.go) |
 | Route details, queue state and check history | [database_proxy_detail.go](../internal/database/database_proxy_detail.go) |
 | Managed proxy deletion, pausing and activation | [database_proxy_lifecycle.go](../internal/database/database_proxy_lifecycle.go) |
 | Failure/capacity cleanup and orphan route deletion | [database_proxy_cleanup.go](../internal/database/database_proxy_cleanup.go) |
@@ -89,6 +90,7 @@ flowchart TD
 | PostgreSQL check history, stream event ledger, usage/check counters and latest evidence | A statistics transaction commits these together. Latest evidence is derived from history and scoped to workspace and configuration. |
 | PostgreSQL reputation and filter/source read models | Derived state refreshed after result persistence. It can lag committed history and latest evidence. |
 | PostgreSQL dashboard snapshots | Derived state built on demand by any instance under a fenced lease. Health parts are current only for the checker generation they were built under; until current ones are built, the previous ones are served marked outdated ([ADR 0017](adr/0017-serve-dashboards-from-shared-generation-stamped-snapshots.md), [ADR 0018](adr/0018-serve-the-previous-dashboard-health-while-checker-settings-apply.md)). |
+| PostgreSQL rotator traffic | Counts of the requests that went through rotating proxies, kept for eight days. Listeners count in memory and write every 15 seconds, so a crash loses the last seconds ([ADR 0020](adr/0020-record-rotator-traffic-in-merged-time-buckets.md)). |
 | Redis proxy payloads, sorted sets and queue heads | Runtime copies of active inventory, with due times and temporary worker leases. Startup and Redis-loss recovery reconstruct them from PostgreSQL. |
 | Redis statistics stream and its pending entries | Results awaiting database ingestion. This is a replayable handoff, not a PostgreSQL commit; surviving a Redis restart depends on Redis persistence. |
 | In-process checker snapshots, HTTP clients and memory statistics buffers | Runtime state. Checker snapshots compile persisted settings; memory statistics remain volatile until their database transaction commits. |
@@ -376,7 +378,8 @@ their compatibility path for unattributed results.
 
 Selection advances the cursor and timestamp and loads that workspace's
 credentials before returning. The listener then connects upstream and forwards
-HTTP, CONNECT or SOCKS traffic. A connection failure does not undo the selection
+HTTP, CONNECT or SOCKS traffic. It records what became of the request in memory,
+without a database call. A connection failure does not undo the selection
 transaction. Selection does not run a new check or reserve an upstream route
 exclusively. A route with an in-flight or queued successful result becomes
 eligible only when matching evidence commits; configuration edits can mask
