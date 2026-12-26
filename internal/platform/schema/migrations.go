@@ -41,6 +41,7 @@ func DefaultMigrations() []any {
 		domain.IPGeolocationState{},
 		domain.ProxyReputation{},
 		domain.ProxyReputationRefresh{},
+		domain.ProxyReputationWindow{},
 		domain.ProxyTag{},
 		domain.ProxyTagAssignment{},
 		domain.ProxyCheckerPlan{},
@@ -365,6 +366,15 @@ func EnsureProxyQueryIndexSchema(db *gorm.DB) error {
 		stmts = append(stmts, `CREATE INDEX IF NOT EXISTS idx_proxy_statistics_proxy_created_id ON proxy_statistics (proxy_id, created_at DESC, id DESC)`)
 	}
 	if pg.IsPostgresDialect(db) {
+		if db.Migrator().HasTable(&domain.ProxyReputation{}) {
+			// Proxy search reads user_proxy_filter_indexes.reputation_label;
+			// these legacy trigram indexes on low-cardinality reputation fields
+			// have no callers and force GIN updates on every reputation refresh.
+			stmts = append(stmts,
+				`DROP INDEX IF EXISTS idx_proxy_reputations_kind_search_trgm`,
+				`DROP INDEX IF EXISTS idx_proxy_reputations_label_search_trgm`,
+			)
+		}
 		if err := db.Exec(`CREATE EXTENSION IF NOT EXISTS pg_trgm`).Error; err != nil {
 			log.Warn("proxy query index schema: pg_trgm extension unavailable; search will use fallback indexes", "error", err)
 		} else {
@@ -378,12 +388,6 @@ func EnsureProxyQueryIndexSchema(db *gorm.DB) error {
 			if db.Migrator().HasTable(&domain.UserProxyFilterIndex{}) {
 				stmts = append(stmts,
 					`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_host_search_trgm ON user_proxy_filter_indexes USING gin (LOWER(COALESCE(host, '')) gin_trgm_ops)`,
-				)
-			}
-			if db.Migrator().HasTable(&domain.ProxyReputation{}) {
-				stmts = append(stmts,
-					`CREATE INDEX IF NOT EXISTS idx_proxy_reputations_kind_search_trgm ON proxy_reputations USING gin (LOWER(COALESCE(kind, '')) gin_trgm_ops)`,
-					`CREATE INDEX IF NOT EXISTS idx_proxy_reputations_label_search_trgm ON proxy_reputations USING gin (LOWER(COALESCE(label, '')) gin_trgm_ops)`,
 				)
 			}
 		}

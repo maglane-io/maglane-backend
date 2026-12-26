@@ -2,6 +2,9 @@ package database
 
 import (
 	"context"
+	"encoding/json"
+	"math"
+	"reflect"
 	"testing"
 	"time"
 
@@ -82,5 +85,270 @@ func TestProxyReputationAdvisoryLockKey_DeterministicAndNormalized(t *testing.T)
 	}
 	if a == c {
 		t.Fatalf("expected different proxy ids to produce different lock keys, got %d", a)
+	}
+}
+
+func TestDedupeAndSortProxyIDs(t *testing.T) {
+	got := dedupeAndSortProxyIDs([]uint64{0, 5, 2, 5, 1, 0, 2, 9})
+	want := []uint64{1, 2, 5, 9}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("dedupeAndSortProxyIDs = %v, want %v", got, want)
+	}
+
+	already := dedupeAndSortProxyIDs([]uint64{1, 3, 7})
+	if !reflect.DeepEqual(already, []uint64{1, 3, 7}) {
+		t.Fatalf("dedupeAndSortProxyIDs(sorted) = %v, want [1 3 7]", already)
+	}
+
+	if empty := dedupeAndSortProxyIDs([]uint64{0, 0}); len(empty) != 0 {
+		t.Fatalf("dedupeAndSortProxyIDs(zeros) = %v, want empty", empty)
+	}
+}
+
+func TestEncodeDecodeReputationWindowSamples(t *testing.T) {
+	t0 := time.Date(2026, 12, 26, 12, 0, 0, 123456000, time.UTC)
+	in := []protocolWindowSamples{
+		{
+			ProtocolID: 1,
+			Samples: []reputationWindowSample{
+				{CreatedAt: t0, StatID: 500, ResponseMS: 145, Alive: true, AnonymityRank: 3},
+				{CreatedAt: t0.Add(-time.Minute), StatID: 499, ResponseMS: 0, Alive: false, AnonymityRank: 0},
+			},
+		},
+		{
+			ProtocolID: 4,
+			Samples: []reputationWindowSample{
+				{CreatedAt: t0.Add(-2 * time.Minute), StatID: 498, ResponseMS: 920, Alive: true, AnonymityRank: 1},
+			},
+		},
+	}
+
+	raw := encodeReputationWindowSamples(in)
+	got, ok := decodeReputationWindowSamples(raw)
+	if !ok {
+		t.Fatalf("decodeReputationWindowSamples failed")
+	}
+	if !reflect.DeepEqual(got, in) {
+		t.Fatalf("round-trip mismatch:\ngot:  %+v\nwant: %+v", got, in)
+	}
+
+	// Corrupted version or truncated bytes must fail cleanly so the caller re-bootstraps.
+	badVersion := append([]byte(nil), raw...)
+	badVersion[0] = 99
+	if _, ok := decodeReputationWindowSamples(badVersion); ok {
+		t.Fatal("expected unknown version to fail decoding")
+	}
+	if _, ok := decodeReputationWindowSamples(raw[:len(raw)-3]); ok {
+		t.Fatal("expected truncated payload to fail decoding")
+	}
+}
+
+func TestMergeWindowSamplesDeduplicatesSortsAndCapsAtLimit(t *testing.T) {
+	base := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	existing := make([]reputationWindowSample, 0, 20)
+	for i := 0; i < 20; i++ {
+		existing = append(existing, reputationWindowSample{
+			CreatedAt:  base.Add(-time.Duration(i) * time.Minute),
+			StatID:     uint64(100 - i),
+			ResponseMS: uint16(100 + i),
+			Alive:      true,
+		})
+	}
+	incoming := []reputationWindowSample{
+		// Duplicate StatID (e.g., from a rewound delayed scan) with same timestamp
+		{CreatedAt: base, StatID: 100, ResponseMS: 100, Alive: true},
+		// Brand-new check newer than window
+		{CreatedAt: base.Add(time.Minute), StatID: 101, ResponseMS: 75, Alive: true, AnonymityRank: 3},
+		// Delayed check arriving between existing[0] and existing[1]
+		{CreatedAt: base.Add(-30 * time.Second), StatID: 102, ResponseMS: 210, Alive: false, AnonymityRank: 1},
+	}
+
+	merged := mergeWindowSamples(existing, incoming, reputationSampleLimit)
+	if len(merged) != reputationSampleLimit {
+		t.Fatalf("merged len = %d, want %d", len(merged), reputationSampleLimit)
+	}
+	if merged[0].StatID != 101 || merged[1].StatID != 100 || merged[2].StatID != 102 || merged[3].StatID != 99 {
+		t.Fatalf("unexpected top order: %+v", merged[:4])
+	}
+}
+
+func TestPostgresTimestamptzArrayLiteral(t *testing.T) {
+	t1 := time.Date(2026, 12, 26, 12, 0, 0, 123000000, time.UTC)
+	t2 := time.Date(2026, 12, 26, 13, 0, 0, 0, time.UTC)
+	got := postgresTimestamptzArrayLiteral([]time.Time{t1, t2})
+	want := `{"2026-12-26T12:00:00.123Z","2026-12-26T13:00:00Z"}`
+	if got != want {
+		t.Fatalf("postgresTimestamptzArrayLiteral = %q, want %q", got, want)
+	}
+	if empty := postgresTimestamptzArrayLiteral(nil); empty != "{}" {
+		t.Fatalf("postgresTimestamptzArrayLiteral(nil) = %q, want {}", empty)
+	}
+}
+
+func TestEncodePostgresReputationUpsertPayload(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	reps := []domain.ProxyReputation{
+		{
+			ProxyID:      10,
+			Kind:         "http",
+			Score:        87.25,
+			Label:        "good",
+			Signals:      []byte(`{"uptime_score":1,"isp":"Acme \"Net\" \\ Inc"}`),
+			CalculatedAt: now,
+		},
+		{
+			ProxyID: 11,
+			Kind:    "overall",
+			Score:   float32(math.NaN()),
+			Label:   `poor"quote`,
+			Signals: nil,
+		},
+	}
+
+	raw := encodePostgresReputationUpsertPayload(reps, now)
+	var decoded []struct {
+		ProxyID      uint64         `json:"proxy_id"`
+		Kind         string         `json:"kind"`
+		Score        float64        `json:"score"`
+		Label        string         `json:"label"`
+		Signals      map[string]any `json:"signals"`
+		CalculatedAt time.Time      `json:"calculated_at"`
+	}
+	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+		t.Fatalf("unmarshal encoded payload: %v\npayload=%s", err, raw)
+	}
+	if len(decoded) != 2 {
+		t.Fatalf("decoded len = %d, want 2", len(decoded))
+	}
+	if decoded[0].ProxyID != 10 || decoded[0].Score != 87.25 || decoded[0].Signals["isp"] != `Acme "Net" \ Inc` {
+		t.Fatalf("unexpected first row: %+v", decoded[0])
+	}
+	if decoded[1].ProxyID != 11 || decoded[1].Score != 0 || decoded[1].Label != `poor"quote` || decoded[1].Signals != nil || !decoded[1].CalculatedAt.Equal(now) {
+		t.Fatalf("unexpected second row: %+v", decoded[1])
+	}
+}
+
+func TestRecalculateProxyReputationsKeepsOnlyLatest20PerProtocolSQLite(t *testing.T) {
+	db := setupRotatingProxyTestDB(t)
+	if err := db.AutoMigrate(&domain.AbuseIPDBCheck{}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, proxy, judge := seedCheckerEvidenceTest(t, db)
+	levels := []domain.AnonymityLevel{{ID: 1, Name: "elite"}, {ID: 2, Name: "transparent"}}
+	if err := db.Create(&levels).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	eliteID, transparentID := 1, 2
+	// Insert 30 checks: newest 20 are dead transparent slow checks, oldest 10 are alive elite fast checks.
+	stats := make([]domain.ProxyStatistic, 0, 30)
+	for i := 0; i < 30; i++ {
+		alive := i >= 20
+		resp := uint16(2500)
+		levelID := &transparentID
+		if alive {
+			resp = 50
+			levelID = &eliteID
+		}
+		stats = append(stats, domain.ProxyStatistic{
+			ProxyID:      proxy.ID,
+			JudgeID:      judge.ID,
+			ProtocolID:   1,
+			LevelID:      levelID,
+			Alive:        alive,
+			ResponseTime: resp,
+			CreatedAt:    now.Add(-time.Duration(i) * time.Minute),
+		})
+	}
+	if err := db.Create(&stats).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// Pass duplicate and non-existent proxy IDs to verify deduplication and filtering.
+	if err := RecalculateProxyReputations(context.Background(), []uint64{999999, proxy.ID, proxy.ID, 0}); err != nil {
+		t.Fatal(err)
+	}
+
+	var rows []domain.ProxyReputation
+	if err := db.Where("proxy_id = ?", proxy.ID).Order("kind").Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].Kind != "http" || rows[1].Kind != domain.ProxyReputationKindOverall {
+		t.Fatalf("unexpected rows: %+v", rows)
+	}
+	signals := decodeReputationSignals(rows[0].Signals)
+	if signals["sample_checks"] != float64(20) || signals["sample_successes"] != float64(0) {
+		t.Fatalf("older checks leaked into latest-20 window: %+v", signals)
+	}
+	if signals["anonymity"] != "transparent" {
+		t.Fatalf("older elite anonymity leaked into latest-20 window: %+v", signals)
+	}
+	if _, hasRecency := signals["recency_minutes"]; hasRecency {
+		t.Fatalf("expected recency_minutes to be omitted when all latest 20 checks failed: %+v", signals)
+	}
+}
+
+func TestProxyStatisticsRetentionCutoff(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+
+	t.Setenv(envProxyStatisticsRetentionDays, "")
+	cutoff, enabled := proxyStatisticsRetentionCutoff(now)
+	if !enabled || !cutoff.Equal(now.Add(-30*24*time.Hour)) {
+		t.Fatalf("default cutoff = (%v, %v), want (%v, true)", cutoff, enabled, now.Add(-30*24*time.Hour))
+	}
+
+	t.Setenv(envProxyStatisticsRetentionDays, "14")
+	cutoff, enabled = proxyStatisticsRetentionCutoff(now)
+	if !enabled || !cutoff.Equal(now.Add(-14*24*time.Hour)) {
+		t.Fatalf("14d cutoff = (%v, %v), want (%v, true)", cutoff, enabled, now.Add(-14*24*time.Hour))
+	}
+
+	for _, disabled := range []string{"0", "-5"} {
+		t.Setenv(envProxyStatisticsRetentionDays, disabled)
+		if _, enabled := proxyStatisticsRetentionCutoff(now); enabled {
+			t.Fatalf("expected retention disabled for %q", disabled)
+		}
+	}
+}
+
+func TestPruneExpiredWindowProtocols(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	cutoff := now.Add(-30 * 24 * time.Hour)
+
+	recent := reputationWindowSample{CreatedAt: now.Add(-time.Hour), StatID: 300, Alive: false}
+	atBoundary := reputationWindowSample{CreatedAt: cutoff, StatID: 299, Alive: true}
+	expiredKept := reputationWindowSample{CreatedAt: now.Add(-40 * 24 * time.Hour), StatID: 200, Alive: true}
+	expiredDropA := reputationWindowSample{CreatedAt: now.Add(-41 * 24 * time.Hour), StatID: 199, Alive: true}
+	expiredDropB := reputationWindowSample{CreatedAt: now.Add(-42 * 24 * time.Hour), StatID: 198, Alive: true}
+
+	// Unchanged fast path when all samples are within retention or retained in latest.
+	unchangedIn := []protocolWindowSamples{
+		{ProtocolID: 1, Samples: []reputationWindowSample{recent, atBoundary}},
+		{ProtocolID: 2, Samples: []reputationWindowSample{expiredKept}},
+	}
+	retained := map[uint64]struct{}{200: {}}
+	got, changed := pruneExpiredWindowProtocols(unchangedIn, cutoff, retained)
+	if changed || !reflect.DeepEqual(got, unchangedIn) {
+		t.Fatalf("expected unchanged fast path, got changed=%v protocols=%+v", changed, got)
+	}
+
+	// Drops expired unreferenced samples, keeps retained latest and recent samples,
+	// and drops a protocol entirely when none of its samples survive.
+	mixedIn := []protocolWindowSamples{
+		{ProtocolID: 1, Samples: []reputationWindowSample{recent, expiredDropA}},
+		{ProtocolID: 2, Samples: []reputationWindowSample{expiredKept, expiredDropB}},
+		{ProtocolID: 3, Samples: []reputationWindowSample{expiredDropB}},
+	}
+	pruned, changed := pruneExpiredWindowProtocols(mixedIn, cutoff, retained)
+	if !changed {
+		t.Fatal("expected changed=true when expired unreferenced samples are pruned")
+	}
+	want := []protocolWindowSamples{
+		{ProtocolID: 1, Samples: []reputationWindowSample{recent}},
+		{ProtocolID: 2, Samples: []reputationWindowSample{expiredKept}},
+	}
+	if !reflect.DeepEqual(pruned, want) {
+		t.Fatalf("pruned mismatch:\ngot:  %+v\nwant: %+v", pruned, want)
 	}
 }
