@@ -217,8 +217,10 @@ func TestHTTPRequestsRecordOneOutcome(t *testing.T) {
 func TestEarlyAnswerDuringAnUploadIsASuccess(t *testing.T) {
 	f := newTrafficFixture(t)
 	server, remote := net.Pipe()
+	// Closing it with the answer would break the upload, and the transport
+	// may then report the failed write instead of the answer.
+	defer remote.Close()
 	go func() {
-		defer remote.Close()
 		if _, err := http.ReadRequest(bufio.NewReader(remote)); err == nil {
 			_, _ = io.WriteString(remote, "HTTP/1.1 413 Content Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 		}
