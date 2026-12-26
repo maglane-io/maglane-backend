@@ -77,12 +77,8 @@ func refreshPendingProxyReputations(ctx context.Context, batch int) (int, error)
 	if err != nil || len(jobs) == 0 {
 		return 0, err
 	}
-	proxyIDs := make([]uint64, len(jobs))
-	for i, job := range jobs {
-		proxyIDs[i] = job.ProxyID
-	}
 	recalcCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	err = database.RecalculateProxyReputations(recalcCtx, proxyIDs)
+	err = database.RecalculateProxyReputationsForRefreshes(recalcCtx, jobs)
 	cancel()
 	// Release promptly on cancellation too; a failed release is recovered by
 	// claim expiry. Never discard a request when recalculation fails.

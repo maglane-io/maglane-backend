@@ -3,6 +3,8 @@ package schema
 import (
 	"fmt"
 
+	"maglane/internal/platform/pg"
+
 	"gorm.io/gorm"
 )
 
@@ -14,6 +16,19 @@ func EnsureProxyReputationSchema(db *gorm.DB) error {
 	}
 	if !db.Migrator().HasTable("proxy_reputations") {
 		return nil
+	}
+
+	if pg.IsPostgresDialect(db) {
+		// Leave room on heap pages so steady-state score/signal and rolling
+		// window refreshes execute as HOT updates without rewriting indexes.
+		if err := db.Exec(`ALTER TABLE proxy_reputations SET (fillfactor = 70)`).Error; err != nil {
+			return fmt.Errorf("set proxy reputation fillfactor: %w", err)
+		}
+		if db.Migrator().HasTable("proxy_reputation_windows") {
+			if err := db.Exec(`ALTER TABLE proxy_reputation_windows SET (fillfactor = 70)`).Error; err != nil {
+				return fmt.Errorf("set proxy reputation window fillfactor: %w", err)
+			}
+		}
 	}
 
 	indexExists, err := HasProxyReputationIndex(db)

@@ -100,8 +100,9 @@ func InsertProxyStatistics(ctx context.Context, statistics []domain.ProxyStatist
 		if err := upsertProxyLatestStatistics(tx, latestEntries); err != nil {
 			return err
 		}
-		proxyIDs = collectProxyIDsFromStatistics(accepted)
-		if err := queueProxyReputationRefresh(tx, proxyIDs); err != nil {
+		var minCreatedByProxy map[uint64]time.Time
+		proxyIDs, minCreatedByProxy = collectProxyReputationRefreshTargets(accepted)
+		if err := queueProxyReputationRefreshWithMinTimes(tx, proxyIDs, minCreatedByProxy); err != nil {
 			return err
 		}
 		// Usage rows are shared by every route in a workspace and by imports.
@@ -205,6 +206,31 @@ func acceptProxyStatisticEvents(tx *gorm.DB, statistics []domain.ProxyStatistic)
 		accepted = append(accepted, stat)
 	}
 	return accepted, nil
+}
+
+func collectProxyReputationRefreshTargets(statistics []domain.ProxyStatistic) ([]uint64, map[uint64]time.Time) {
+	if len(statistics) == 0 {
+		return nil, nil
+	}
+
+	minCreatedByProxy := make(map[uint64]time.Time, len(statistics))
+	proxyIDs := make([]uint64, 0, len(statistics))
+	for _, stat := range statistics {
+		if stat.ProxyID == 0 {
+			continue
+		}
+		ts := stat.CreatedAt.UTC().Truncate(time.Microsecond)
+		existing, seen := minCreatedByProxy[stat.ProxyID]
+		if !seen {
+			proxyIDs = append(proxyIDs, stat.ProxyID)
+			minCreatedByProxy[stat.ProxyID] = ts
+			continue
+		}
+		if !ts.IsZero() && (existing.IsZero() || ts.Before(existing)) {
+			minCreatedByProxy[stat.ProxyID] = ts
+		}
+	}
+	return proxyIDs, minCreatedByProxy
 }
 
 func collectProxyIDsFromStatistics(statistics []domain.ProxyStatistic) []uint64 {

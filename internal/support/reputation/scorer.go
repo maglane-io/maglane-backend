@@ -1,7 +1,7 @@
 package reputation
 
 import (
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -26,6 +26,33 @@ type Weights struct {
 	Failures  float64
 }
 
+// SignalValues is the typed JSON representation of a reputation breakdown's
+// signals. Its keys match ScoreResult.Signals.
+type SignalValues struct {
+	Anonymity       string   `json:"anonymity"`
+	AnonymityScore  float64  `json:"anonymity_score"`
+	EstimatedType   string   `json:"estimated_type"`
+	FailureStreak   uint16   `json:"failure_streak"`
+	FailuresScore   float64  `json:"failures_score"`
+	LatencyMedianMS *float64 `json:"latency_median_ms,omitempty"`
+	LatencyScore    float64  `json:"latency_score"`
+	RecencyMinutes  *float64 `json:"recency_minutes,omitempty"`
+	RecencyScore    float64  `json:"recency_score"`
+	SampleChecks    int      `json:"sample_checks"`
+	SampleSuccesses int      `json:"sample_successes"`
+	SampleWindowH   float64  `json:"sample_window_h"`
+	UptimeRatio     float64  `json:"uptime_ratio"`
+	UptimeScore     float64  `json:"uptime_score"`
+}
+
+// CompactResult holds a computed score and its typed signals without allocating
+// an intermediate map[string]any.
+type CompactResult struct {
+	Score   float64
+	Label   string
+	Signals SignalValues
+}
+
 type ScoreResult struct {
 	Score   float64
 	Label   string
@@ -47,6 +74,15 @@ var defaultWeights = Weights{
 }
 
 func Score(metrics Metrics, now time.Time, customWeights *Weights) ScoreResult {
+	compact := ScoreCompact(metrics, now, customWeights)
+	return ScoreResult{
+		Score:   compact.Score,
+		Label:   compact.Label,
+		Signals: compact.Signals.ToMap(),
+	}
+}
+
+func ScoreCompact(metrics Metrics, now time.Time, customWeights *Weights) CompactResult {
 	w := defaultWeights
 	if customWeights != nil {
 		w = *customWeights
@@ -55,7 +91,8 @@ func Score(metrics Metrics, now time.Time, customWeights *Weights) ScoreResult {
 
 	uptimeScore := calculateUptimeScore(metrics)
 	recencyScore := calculateRecencyScore(metrics, now)
-	latencyScore := calculateLatencyScore(metrics)
+	medianMs, hasMedian := median(metrics.ResponseTimesMS)
+	latencyScore := calculateLatencyScoreFromMedian(medianMs, hasMedian)
 	anonymityScore := calculateAnonymityScore(metrics)
 	failuresScore := calculateFailureScore(metrics)
 
@@ -67,37 +104,57 @@ func Score(metrics Metrics, now time.Time, customWeights *Weights) ScoreResult {
 			w.Failures*failuresScore,
 	) * 100
 
-	label := labelFromScore(score)
-
-	result := ScoreResult{
-		Score: score,
-		Label: label,
-	}
-
-	signals := map[string]any{
-		"uptime_score":     uptimeScore,
-		"uptime_ratio":     ratio(metrics.SuccessfulChecks, metrics.TotalChecks),
-		"recency_score":    recencyScore,
-		"latency_score":    latencyScore,
-		"anonymity_score":  anonymityScore,
-		"anonymity":        sanitize(metrics.BestAnonymity),
-		"estimated_type":   sanitize(metrics.EstimatedType),
-		"failures_score":   failuresScore,
-		"failure_streak":   metrics.FailureStreak,
-		"sample_checks":    metrics.TotalChecks,
-		"sample_successes": metrics.SuccessfulChecks,
-		"sample_window_h":  metrics.SampleWindowHours,
+	signals := SignalValues{
+		UptimeScore:     uptimeScore,
+		UptimeRatio:     ratio(metrics.SuccessfulChecks, metrics.TotalChecks),
+		RecencyScore:    recencyScore,
+		LatencyScore:    latencyScore,
+		AnonymityScore:  anonymityScore,
+		Anonymity:       sanitize(metrics.BestAnonymity),
+		EstimatedType:   sanitize(metrics.EstimatedType),
+		FailuresScore:   failuresScore,
+		FailureStreak:   metrics.FailureStreak,
+		SampleChecks:    metrics.TotalChecks,
+		SampleSuccesses: metrics.SuccessfulChecks,
+		SampleWindowH:   metrics.SampleWindowHours,
 	}
 
 	if minutes, ok := minutesSince(metrics.LatestSuccess, now); ok {
-		signals["recency_minutes"] = minutes
+		signals.RecencyMinutes = &minutes
 	}
-	if medianMs, ok := median(metrics.ResponseTimesMS); ok {
-		signals["latency_median_ms"] = medianMs
+	if hasMedian {
+		signals.LatencyMedianMS = &medianMs
 	}
 
-	result.Signals = signals
-	return result
+	return CompactResult{
+		Score:   score,
+		Label:   labelFromScore(score),
+		Signals: signals,
+	}
+}
+
+func (s SignalValues) ToMap() map[string]any {
+	signals := map[string]any{
+		"uptime_score":     s.UptimeScore,
+		"uptime_ratio":     s.UptimeRatio,
+		"recency_score":    s.RecencyScore,
+		"latency_score":    s.LatencyScore,
+		"anonymity_score":  s.AnonymityScore,
+		"anonymity":        s.Anonymity,
+		"estimated_type":   s.EstimatedType,
+		"failures_score":   s.FailuresScore,
+		"failure_streak":   s.FailureStreak,
+		"sample_checks":    s.SampleChecks,
+		"sample_successes": s.SampleSuccesses,
+		"sample_window_h":  s.SampleWindowH,
+	}
+	if s.RecencyMinutes != nil {
+		signals["recency_minutes"] = *s.RecencyMinutes
+	}
+	if s.LatencyMedianMS != nil {
+		signals["latency_median_ms"] = *s.LatencyMedianMS
+	}
+	return signals
 }
 
 func normaliseWeights(w *Weights) {
@@ -138,44 +195,45 @@ func calculateRecencyScore(m Metrics, now time.Time) float64 {
 	return clamp01(1 - age.Seconds()/maxWindow.Seconds())
 }
 
-func calculateLatencyScore(m Metrics) float64 {
-	if len(m.ResponseTimesMS) == 0 {
+func calculateLatencyScoreFromMedian(medianMs float64, ok bool) float64 {
+	if !ok {
 		return 0
 	}
-
-	medianMs, _ := median(m.ResponseTimesMS)
 	switch {
 	case medianMs <= 400:
 		return 1
 	case medianMs >= 3000:
 		return 0
 	default:
-		return clamp01(1 - (float64(medianMs)-250)/2750)
+		return clamp01(1 - (medianMs-250)/2750)
 	}
 }
 
 func calculateAnonymityScore(m Metrics) float64 {
-	anonymityScale := map[string]float64{
-		"elite":       1.0,
-		"anonymous":   0.8,
-		"transparent": 0.3,
-		"":            0.5,
-	}
-	typeScale := map[string]float64{
-		"residential": 1.0,
-		"isp":         0.9,
-		"mobile":      0.85,
-		"datacenter":  0.4,
-		"":            0.6,
+	var anonymityScore float64
+	switch strings.ToLower(m.BestAnonymity) {
+	case "elite":
+		anonymityScore = 1.0
+	case "anonymous":
+		anonymityScore = 0.8
+	case "transparent":
+		anonymityScore = 0.3
+	default:
+		anonymityScore = 0.5
 	}
 
-	anonymityScore := anonymityScale[strings.ToLower(m.BestAnonymity)]
-	if anonymityScore == 0 {
-		anonymityScore = anonymityScale[""]
-	}
-	typeScore := typeScale[strings.ToLower(m.EstimatedType)]
-	if typeScore == 0 {
-		typeScore = typeScale[""]
+	var typeScore float64
+	switch strings.ToLower(m.EstimatedType) {
+	case "residential":
+		typeScore = 1.0
+	case "isp":
+		typeScore = 0.9
+	case "mobile":
+		typeScore = 0.85
+	case "datacenter":
+		typeScore = 0.4
+	default:
+		typeScore = 0.6
 	}
 
 	return clamp01((anonymityScore + typeScore) / 2)
@@ -211,16 +269,21 @@ func ratio(success, total int) float64 {
 }
 
 func median(values []uint16) (float64, bool) {
-	if len(values) == 0 {
+	n := len(values)
+	if n == 0 {
 		return 0, false
 	}
-	sorted := make([]uint16, len(values))
+	var stackBuf [80]uint16
+	var sorted []uint16
+	if n <= len(stackBuf) {
+		sorted = stackBuf[:n]
+	} else {
+		sorted = make([]uint16, n)
+	}
 	copy(sorted, values)
-	sort.Slice(sorted, func(i, j int) bool {
-		return sorted[i] < sorted[j]
-	})
-	mid := len(sorted) / 2
-	if len(sorted)%2 == 0 {
+	slices.Sort(sorted)
+	mid := n / 2
+	if n%2 == 0 {
 		return float64(sorted[mid-1]+sorted[mid]) / 2, true
 	}
 	return float64(sorted[mid]), true
