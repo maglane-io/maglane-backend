@@ -476,6 +476,9 @@ func seedDevelopmentAlerts(tx *gorm.DB, workspace domain.Workspace, index int, o
 		}
 	}
 	result.Rotators += len(rotators)
+	if err := seedDevelopmentTraffic(tx, workspace, rotators, options); err != nil {
+		return err
+	}
 	destinations := make([]domain.AlertDestination, 0, 2)
 	for i, target := range []string{"alerts@maglane-fixtures.invalid", "https://notifications.maglane-fixtures.invalid/webhook"} {
 		encrypted, err := security.EncryptProxySecret(target)
@@ -539,4 +542,52 @@ func seedDevelopmentAlerts(tx *gorm.DB, workspace domain.Workspace, index int, o
 		}
 	}
 	return nil
+}
+
+// seedDevelopmentTraffic gives the first three rotating proxies a week of
+// traffic; the last one stays unused. The third started failing recently.
+func seedDevelopmentTraffic(tx *gorm.DB, workspace domain.Workspace, rotators []domain.RotatingProxy, options DevelopmentSeedOptions) error {
+	const quarter = 15 * time.Minute
+	now := options.Now.UTC()
+	var rows []domain.RotatorTraffic
+	add := func(rotator int, start time.Time, length time.Duration, kind int16) {
+		// More traffic by day than by night, and a slightly different
+		// amount in every bucket.
+		hour := int64(start.Hour())
+		requests := int64(length/quarter) * (40 + 12*min(hour, 24-hour) + start.Unix()/900%17) / int64(rotator+1)
+		counts := domain.RotatorTrafficCounts{UpstreamFailed: requests / 60, TimedOut: requests / 90, HTTP4xx: requests / 25, HTTP5xx: requests / 200}
+		if rotator == 2 && now.Sub(start) < 2*time.Hour {
+			counts.UpstreamFailed, counts.NoProxy = requests/5, requests/12
+		}
+		if kind == domain.RotatorTrafficTunnel {
+			counts.HTTP4xx, counts.HTTP5xx = 0, 0
+		}
+		counts.Succeeded = requests - counts.Failed()
+		counts.Cancelled = requests / 150
+		counts.Bytes = counts.Succeeded * 48_000
+		counts.Le100, counts.Le500, counts.Le1000, counts.Le2500 = counts.Succeeded/8, counts.Succeeded/4, counts.Succeeded/10, counts.Succeeded/40
+		counts.Le250 = counts.Succeeded - counts.Le100 - counts.Le500 - counts.Le1000 - counts.Le2500
+		rows = append(rows, domain.RotatorTraffic{RotatorID: rotators[rotator].ID, WorkspaceID: workspace.ID, BucketStart: start,
+			BucketMinutes: int16(length / time.Minute), Kind: kind, RotatorTrafficCounts: counts})
+	}
+	for rotator := range min(3, len(rotators)) {
+		for _, kind := range []int16{domain.RotatorTrafficHTTP, domain.RotatorTrafficTunnel} {
+			// SOCKS rotating proxies carry tunnels only.
+			if rotator == 2 && kind == domain.RotatorTrafficHTTP {
+				continue
+			}
+			fine := now.Truncate(time.Hour).Add(-time.Hour)
+			hourly := now.Truncate(6 * time.Hour).Add(-24 * time.Hour)
+			for start := now.Truncate(quarter); !start.Before(fine); start = start.Add(-quarter) {
+				add(rotator, start, quarter, kind)
+			}
+			for start := fine.Add(-time.Hour); !start.Before(hourly); start = start.Add(-time.Hour) {
+				add(rotator, start, time.Hour, kind)
+			}
+			for day := 1; day <= 4*min(options.HistoryDays, 7); day++ {
+				add(rotator, hourly.Add(-time.Duration(day)*6*time.Hour), 6*time.Hour, kind)
+			}
+		}
+	}
+	return tx.CreateInBatches(&rows, 500).Error
 }

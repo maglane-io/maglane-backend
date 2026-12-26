@@ -18,7 +18,9 @@ const (
 	maxProxySnapshotLimit     = 720
 )
 
-// SaveProxySnapshots stores snapshots for active routes in every workspace.
+// SaveProxySnapshots stores snapshots for active routes in every workspace. A
+// workspace whose checker settings are still being applied gets no alive
+// sample: its count is unknown, and a zero would show a drop that never was.
 func SaveProxySnapshots(ctx context.Context) error {
 	if pg.DB == nil {
 		return fmt.Errorf("database: connection was not configured")
@@ -50,18 +52,18 @@ func SaveProxySnapshots(ctx context.Context) error {
 
 	snapshots := make([]domain.ProxySnapshot, 0, len(workspaceIDs)*2)
 	for _, workspaceID := range workspaceIDs {
-		snapshots = append(snapshots,
-			domain.ProxySnapshot{
+		if alive, known := aliveCountByWorkspace[workspaceID]; known {
+			snapshots = append(snapshots, domain.ProxySnapshot{
 				WorkspaceID: workspaceID,
 				Metric:      domain.ProxySnapshotMetricAlive,
-				Count:       aliveCountByWorkspace[workspaceID],
-			},
-			domain.ProxySnapshot{
-				WorkspaceID: workspaceID,
-				Metric:      domain.ProxySnapshotMetricScraped,
-				Count:       scrapedCountByWorkspace[workspaceID],
-			},
-		)
+				Count:       alive,
+			})
+		}
+		snapshots = append(snapshots, domain.ProxySnapshot{
+			WorkspaceID: workspaceID,
+			Metric:      domain.ProxySnapshotMetricScraped,
+			Count:       scrapedCountByWorkspace[workspaceID],
+		})
 	}
 
 	if len(snapshots) == 0 {

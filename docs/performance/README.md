@@ -53,6 +53,7 @@ Every file in this directory has a row here. Add a row when adding a note.
 | [read-model-pair-budget-2026-10-22.md](read-model-pair-budget-2026-10-22.md) | historical | Projection batches at shared-workspace scale |
 | [read-model-projection-2026-10-21.md](read-model-projection-2026-10-21.md) | historical | Bound workspace proxy projection to its candidate evidence |
 | [rotator-current-evidence-2026-10-21.md](rotator-current-evidence-2026-10-21.md) | historical | Rotator current-evidence query scope |
+| [rotator-traffic.md](rotator-traffic.md) | current | Rotator traffic: cost per request, table size and reads |
 | [snapshot-alive-count-2026-10-21.md](snapshot-alive-count-2026-10-21.md) | historical | Count current alive routes before joining ownership |
 | [startup-inventory-2026-10-28.md](startup-inventory-2026-10-28.md) | historical | Select each startup route without expanding shared owners |
 | [statistics-consumer-prefixes-2026-10-22.md](statistics-consumer-prefixes-2026-10-22.md) | historical | Bound statistics consumer transactions by evidence fanout |

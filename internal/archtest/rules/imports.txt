@@ -13,10 +13,10 @@ abuseipdb: domain platform/pg
 account: domain platform/pg
 alerts: api/dto domain evidence platform/pg security support
 api/dto: ipgeolocation
-app: app/bootstrap app/server auth checkpace config dashboard database jobs/queue/proxy jobs/queue/sites jobs/runtime platform/pg readmodel searxng security support
-app/bootstrap: alerts blacklist checkerconfig checkpace config dashboard database domain geolite jobs/checker jobs/checker/judges jobs/maintenance jobs/queue/proxy jobs/queue/sites jobs/runtime jobs/scraper judgestore mail readmodel rotatingproxy scrapestore searxng support
+app: app/bootstrap app/server auth checkpace config dashboard database jobs/queue/proxy jobs/queue/sites jobs/runtime platform/pg readmodel rotatortraffic searxng security support
+app/bootstrap: alerts blacklist checkerconfig checkpace config dashboard database domain geolite jobs/checker jobs/checker/judges jobs/maintenance jobs/queue/proxy jobs/queue/sites jobs/runtime jobs/scraper judgestore mail readmodel rotatingproxy rotatortraffic scrapestore searxng support
 app/releases:
-app/server: account alerts api/dto app/bootstrap app/releases app/version auth blacklist checkpace config dashboard database domain geolite graphql jobs/checker/judges jobs/queue/proxy jobs/queue/sites jobs/runtime jobs/scraper judgestore mail platform/pg rotatingproxy scrapestore searxng settings support workspace
+app/server: account alerts api/dto app/bootstrap app/releases app/version auth blacklist checkpace config dashboard database domain geolite graphql jobs/checker/judges jobs/queue/proxy jobs/queue/sites jobs/runtime jobs/scraper judgestore mail platform/pg rotatingproxy rotatortraffic scrapestore searxng settings support workspace
 app/version:
 archtest:
 auth: config support
@@ -47,7 +47,8 @@ platform/envvar:
 platform/pg: support
 platform/schema: config domain platform/pg security support
 readmodel: domain evidence platform/pg platform/schema support
-rotatingproxy: api/dto config database domain jobs/runtime support
+rotatingproxy: api/dto config database domain jobs/runtime rotatortraffic support
+rotatortraffic: domain platform/pg support
 scrapestore: api/dto checkerconfig config database domain platform/pg readmodel support
 searxng: config domain jobs/queue/sites scrapestore support
 security: config
