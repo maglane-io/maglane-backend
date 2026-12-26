@@ -7,6 +7,7 @@ import (
 
 	"maglane/internal/domain"
 	"maglane/internal/evidence"
+	"maglane/internal/platform/pg"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -161,6 +162,87 @@ func isNewerLatestStat(candidate domain.ProxyLatestStatistic, existing domain.Pr
 func upsertProxyLatestStatistics(tx *gorm.DB, entries []domain.ProxyLatestStatistic) error {
 	if len(entries) == 0 {
 		return nil
+	}
+
+	if len(entries) >= 32 && pg.IsPostgresDialect(tx) {
+		n := len(entries)
+		workspaceIDs := make([]uint64, n)
+		configIDs := make([]int32, n)
+		judgeIDs := make([]int32, n)
+		proxyIDs := make([]uint64, n)
+		statisticIDs := make([]uint64, n)
+		checkedAt := make([]time.Time, n)
+		responseTimes := make([]int32, n)
+		protocolIDs := make([]int16, n)
+		levelIDs := make([]*int16, n)
+		attempts := make([]int16, n)
+		alives := make([]bool, n)
+		transports := make([]string, n)
+
+		for i := range entries {
+			e := &entries[i]
+			workspaceIDs[i] = uint64(e.WorkspaceID)
+			configIDs[i] = e.ConfigID
+			judgeIDs[i] = int32(e.JudgeID)
+			proxyIDs[i] = e.ProxyID
+			statisticIDs[i] = e.StatisticID
+			checkedAt[i] = e.CheckedAt
+			responseTimes[i] = int32(e.ResponseTime)
+			protocolIDs[i] = int16(e.ProtocolID)
+			if e.LevelID != nil {
+				v := int16(*e.LevelID)
+				levelIDs[i] = &v
+			}
+			attempts[i] = int16(e.Attempt)
+			alives[i] = e.Alive
+			transports[i] = e.TransportProtocol
+		}
+
+		return tx.Exec(`
+			INSERT INTO proxy_latest_statistics (
+				workspace_id, config_id, judge_id, proxy_id, statistic_id,
+				checked_at, response_time, protocol_id, level_id, attempt,
+				alive, transport_protocol
+			)
+			SELECT
+				v.workspace_id, v.config_id, v.judge_id, v.proxy_id, v.statistic_id,
+				v.checked_at, v.response_time, v.protocol_id, v.level_id, v.attempt,
+				v.alive, v.transport_protocol
+			FROM unnest(
+				?::bigint[], ?::integer[], ?::integer[], ?::bigint[], ?::bigint[],
+				?::timestamptz[], ?::integer[], ?::smallint[], ?::smallint[], ?::smallint[],
+				?::boolean[], ?::varchar[]
+			) AS v(
+				workspace_id, config_id, judge_id, proxy_id, statistic_id,
+				checked_at, response_time, protocol_id, level_id, attempt,
+				alive, transport_protocol
+			)
+			ON CONFLICT (workspace_id, config_id, proxy_id, protocol_id) DO UPDATE SET
+				transport_protocol = excluded.transport_protocol,
+				alive = excluded.alive,
+				statistic_id = excluded.statistic_id,
+				response_time = excluded.response_time,
+				attempt = excluded.attempt,
+				level_id = excluded.level_id,
+				judge_id = excluded.judge_id,
+				checked_at = excluded.checked_at
+			WHERE excluded.checked_at > proxy_latest_statistics.checked_at
+			   OR (excluded.checked_at = proxy_latest_statistics.checked_at
+			       AND excluded.statistic_id > proxy_latest_statistics.statistic_id)
+		`,
+			pg.Uint64Array(workspaceIDs),
+			pg.Int32Array(configIDs),
+			pg.Int32Array(judgeIDs),
+			pg.Uint64Array(proxyIDs),
+			pg.Uint64Array(statisticIDs),
+			pg.TimestamptzArray(checkedAt),
+			pg.Int32Array(responseTimes),
+			pg.Int16Array(protocolIDs),
+			pg.NullableInt16Array(levelIDs),
+			pg.Int16Array(attempts),
+			pg.BoolArray(alives),
+			pg.TextArray(transports),
+		).Error
 	}
 
 	return tx.Clauses(clause.OnConflict{

@@ -473,6 +473,13 @@ func TestProxySearchFilterSortAndMultiVersionHistoryPostgres(t *testing.T) {
 	if err := db.Create(&domain.ManagedProxy{WorkspaceID: a.ID, ProxyID: p2.ID, State: domain.ManagedProxyStateActive}).Error; err != nil {
 		t.Fatal(err)
 	}
+	p3 := domain.Proxy{IP: "203.0.113.51", IPAddress: new("203.0.113.51"), Port: 3129, Country: "Brazil", EstimatedType: "Datacenter"}
+	if err := db.Create(&p3).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&domain.ManagedProxy{WorkspaceID: a.ID, ProxyID: p3.ID, State: domain.ManagedProxyStateActive}).Error; err != nil {
+		t.Fatal(err)
+	}
 	tag := domain.ProxyTag{WorkspaceID: a.ID, Name: "198.51-special", NameKey: "198.51-special", Color: "#22C55E"}
 	if err := db.Create(&tag).Error; err != nil {
 		t.Fatal(err)
@@ -485,19 +492,35 @@ func TestProxySearchFilterSortAndMultiVersionHistoryPostgres(t *testing.T) {
 	if err := db.Exec(`INSERT INTO user_proxy_filter_indexes (workspace_id, proxy_id, state, host, ip_address, port, country, estimated_type, anonymity_level, alive, latest_check, response_time, health_overall, reputation_label, reputation_score)
 		VALUES
 		(?, ?, 'active', '192.0.2.1', '192.0.2.1', 8080, 'France', 'Residential', 'anonymous', true, ?, 350, 90, 'good', 80),
-		(?, ?, 'active', '203.0.113.50', '203.0.113.50', 3128, 'Germany', 'Datacenter', 'elite', true, ?, 80, 95, 'good', 90)`,
-		a.ID, proxy.ID, now, a.ID, p2.ID, now).Error; err != nil {
+		(?, ?, 'active', '203.0.113.50', '203.0.113.50', 3128, 'Germany', 'Datacenter', 'elite', true, ?, 80, 95, 'good', 90),
+		(?, ?, 'active', '203.0.113.51', '203.0.113.51', 3129, 'Brazil', 'Datacenter', 'anonymous', true, ?, 200, 75, 'bad', 30)`,
+		a.ID, proxy.ID, now, a.ID, p2.ID, now, a.ID, p3.ID, now).Error; err != nil {
 		t.Fatal(err)
 	}
 
-	// Text search matches host/country without joining proxies.
+	// Text search matches host, country, reputation, and tag via indexed UNION without false negatives.
 	got, total := GetProxyInfoPageWithFilters(a.ID, 1, 20, "germany", dto.ProxyListFilters{})
 	if total != 1 || len(got) != 1 || uint64(got[0].Id) != p2.ID {
 		t.Fatalf("text search germany = %+v (total=%d)", got, total)
 	}
+	got, total = GetProxyInfoPageWithFilters(a.ID, 1, 20, "special", dto.ProxyListFilters{})
+	if total != 1 || len(got) != 1 || uint64(got[0].Id) != p2.ID {
+		t.Fatalf("text search tag special = %+v (total=%d)", got, total)
+	}
 	got, total = GetProxyInfoPageWithFilters(a.ID, 1, 20, "no-such-term", dto.ProxyListFilters{})
 	if total != 0 || len(got) != 0 {
 		t.Fatalf("text search no-match = %+v (total=%d)", got, total)
+	}
+	// LIKE wildcards/escapes must evaluate per column rather than across concatenated fields.
+	for _, crossColumnWildcard := range []string{"a%b", "a%g", "r_g", "a%e%d"} {
+		got, total = GetProxyInfoPageWithFilters(a.ID, 1, 20, crossColumnWildcard, dto.ProxyListFilters{})
+		if total != 0 || len(got) != 0 {
+			t.Fatalf("cross-column wildcard search %q = %+v (total=%d), want 0", crossColumnWildcard, got, total)
+		}
+	}
+	got, total = GetProxyInfoPageWithFilters(a.ID, 1, 20, "g%y", dto.ProxyListFilters{})
+	if total != 1 || len(got) != 1 || uint64(got[0].Id) != p2.ID {
+		t.Fatalf("within-column wildcard search g%%y = %+v (total=%d)", got, total)
 	}
 
 	// IP CIDR search matches IP via GiST index AND tag via UNION branch.
@@ -520,11 +543,11 @@ func TestProxySearchFilterSortAndMultiVersionHistoryPostgres(t *testing.T) {
 		t.Fatalf("anonymity filter = %+v (total=%d)", got, total)
 	}
 	gotAsc, totalAsc := GetProxyInfoPageWithFiltersAndOptions(a.ID, 1, 20, "", dto.ProxyListFilters{}, ProxyPageQueryOptions{SortField: "response_time", SortOrder: "asc"})
-	if totalAsc != 2 || len(gotAsc) != 2 || uint64(gotAsc[0].Id) != p2.ID || uint64(gotAsc[1].Id) != proxy.ID {
+	if totalAsc != 3 || len(gotAsc) != 3 || uint64(gotAsc[0].Id) != p2.ID || uint64(gotAsc[1].Id) != p3.ID || uint64(gotAsc[2].Id) != proxy.ID {
 		t.Fatalf("sort response_time asc = %+v (total=%d)", gotAsc, totalAsc)
 	}
 	gotDesc, totalDesc := GetProxyInfoPageWithFiltersAndOptions(a.ID, 1, 20, "", dto.ProxyListFilters{}, ProxyPageQueryOptions{SortField: "response_time", SortOrder: "desc"})
-	if totalDesc != 2 || len(gotDesc) != 2 || uint64(gotDesc[0].Id) != proxy.ID || uint64(gotDesc[1].Id) != p2.ID {
+	if totalDesc != 3 || len(gotDesc) != 3 || uint64(gotDesc[0].Id) != proxy.ID || uint64(gotDesc[1].Id) != p3.ID || uint64(gotDesc[2].Id) != p2.ID {
 		t.Fatalf("sort response_time desc = %+v (total=%d)", gotDesc, totalDesc)
 	}
 
@@ -554,5 +577,158 @@ func TestProxySearchFilterSortAndMultiVersionHistoryPostgres(t *testing.T) {
 	hours, err := GetProxyStatisticHours(a.ID, proxy.ID, now.Add(-24*time.Hour))
 	if err != nil || len(hours) != 2 {
 		t.Fatalf("multi-version hourly chart = %+v err=%v", hours, err)
+	}
+}
+
+func TestBulkInsertNanosecondTimestampsPreserveExportAndLatestMatchPostgres(t *testing.T) {
+	db := setupProxyIngestionPostgresTest(t)
+	a, _, firstProxy, judge := seedCheckerEvidenceTest(t, db)
+	ctx := context.Background()
+	a.CheckerConfig = (&domain.Workspace{
+		HTTPProtocol:      true,
+		HTTPSProtocol:     true,
+		Timeout:           1000,
+		Retries:           0,
+		TransportProtocol: "tcp",
+	}).DefaultCheckerSettings()
+	if err := db.Model(&a).Update("checker_config", a.CheckerConfig).Error; err != nil {
+		t.Fatalf("enable HTTPS checker config: %v", err)
+	}
+	sa, err := LoadCheckerWorkspace(ctx, a.ID)
+	if err != nil {
+		t.Fatalf("LoadCheckerWorkspace: %v", err)
+	}
+	if sa.Default.Keys[0] == "" || sa.Default.Keys[1] == "" {
+		t.Fatalf("expected non-empty HTTP and HTTPS config keys, got %q / %q", sa.Default.Keys[0], sa.Default.Keys[1])
+	}
+
+	// Seed 40 proxies (80 checks across 2 protocols) to exercise the PostgreSQL
+	// unnest bulk upsert path (>= 32 rows) in upsertProxyLatestStatistics.
+	proxies := []domain.Proxy{firstProxy}
+	for i := 1; i < 40; i++ {
+		ip := fmt.Sprintf("198.51.100.%d", i)
+		p := domain.Proxy{IP: ip, IPAddress: &ip, Port: 8080 + uint16(i), Country: "Germany", EstimatedType: "Datacenter"}
+		if err := db.Create(&p).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&domain.ManagedProxy{WorkspaceID: a.ID, ProxyID: p.ID, State: domain.ManagedProxyStateActive}).Error; err != nil {
+			t.Fatal(err)
+		}
+		proxies = append(proxies, p)
+	}
+
+	// First batch: 40 checks (>= 32 unnest threshold) in an earlier monthly
+	// partition where EVERY timestamp has ns % 1000 >= 500 (including a
+	// 999,999,999 ns second boundary). If timestamptz[] rounded instead of
+	// truncated, every row in this partition would miss its latest match and
+	// PartitionHasLatestStatisticReferences would return false.
+	prevMonth := schema.MonthStartUTC(time.Now().UTC()).AddDate(0, -1, 0)
+	if err := schema.EnsureProxyStatisticsPartitionSchema(db); err != nil {
+		t.Fatalf("EnsureProxyStatisticsPartitionSchema: %v", err)
+	}
+	if err := schema.EnsureProxyStatisticsMonthlyPartition(db, prevMonth); err != nil {
+		t.Fatalf("EnsureProxyStatisticsMonthlyPartition: %v", err)
+	}
+	roundUpOffsets := []int{500, 789, 999}
+	prevBase := prevMonth.Add(12 * time.Hour)
+	prevStats := make([]domain.ProxyStatistic, 0, len(proxies))
+	for i, p := range proxies {
+		var ts time.Time
+		if i == 0 {
+			ts = prevBase.Add(999999999 * time.Nanosecond)
+		} else {
+			offsetNs := roundUpOffsets[i%len(roundUpOffsets)]
+			ts = prevBase.Add(time.Duration(i*10)*time.Millisecond + 123456*time.Microsecond + time.Duration(offsetNs)*time.Nanosecond)
+		}
+		prevStats = append(prevStats, domain.ProxyStatistic{
+			ProxyID:           p.ID,
+			ProtocolID:        1,
+			JudgeID:           judge.ID,
+			Alive:             true,
+			ResponseTime:      uint16(40 + i),
+			Attempt:           1,
+			TransportProtocol: "tcp",
+			CheckEvidence: []domain.WorkspaceCheckEvidence{
+				{WorkspaceID: a.ID, ConfigKey: sa.Default.Keys[0], Alive: true},
+			},
+			CreatedAt: ts,
+		})
+	}
+	if err := InsertProxyStatistics(ctx, prevStats, len(prevStats)); err != nil {
+		t.Fatalf("InsertProxyStatistics(prevMonth): %v", err)
+	}
+
+	// Second batch: 40 checks for protocol 2 in the current month mixing
+	// < 500 ns and >= 500 ns sub-microsecond offsets.
+	curBase := time.Now().UTC().Truncate(time.Second).Add(-5 * time.Minute)
+	subMicroOffsets := []int{0, 123, 499, 500, 789, 999}
+	curStats := make([]domain.ProxyStatistic, 0, len(proxies))
+	for i, p := range proxies {
+		offsetNs := subMicroOffsets[i%len(subMicroOffsets)]
+		ts := curBase.Add(time.Duration(i*10)*time.Millisecond + 123456*time.Microsecond + time.Duration(offsetNs)*time.Nanosecond)
+		curStats = append(curStats, domain.ProxyStatistic{
+			ProxyID:           p.ID,
+			ProtocolID:        2,
+			JudgeID:           judge.ID,
+			Alive:             true,
+			ResponseTime:      uint16(50 + i),
+			Attempt:           1,
+			TransportProtocol: "tcp",
+			CheckEvidence: []domain.WorkspaceCheckEvidence{
+				{WorkspaceID: a.ID, ConfigKey: sa.Default.Keys[1], Alive: true},
+			},
+			CreatedAt: ts,
+		})
+	}
+	if err := InsertProxyStatistics(ctx, curStats, len(curStats)); err != nil {
+		t.Fatalf("InsertProxyStatistics(current): %v", err)
+	}
+	totalStats := len(prevStats) + len(curStats)
+
+	// Every proxy_latest_statistics row must join exact-match on (created_at, id).
+	var exactMatches int64
+	if err := db.Raw(`
+		SELECT COUNT(*)
+		FROM proxy_latest_statistics pls
+		JOIN proxy_statistics ps
+		  ON ps.created_at = pls.checked_at AND ps.id = pls.statistic_id
+		WHERE pls.workspace_id = ?
+	`, a.ID).Scan(&exactMatches).Error; err != nil {
+		t.Fatal(err)
+	}
+	if exactMatches != int64(totalStats) {
+		t.Fatalf("exact latest-to-statistics timestamp matches = %d, want %d", exactMatches, totalStats)
+	}
+
+	// Partition retention protection relies on the same exact timestamp match.
+	prevPartition := fmt.Sprintf("proxy_statistics_%04d_%02d", prevMonth.Year(), int(prevMonth.Month()))
+	hasRefs, err := schema.PartitionHasLatestStatisticReferences(db, prevPartition)
+	if err != nil {
+		t.Fatalf("PartitionHasLatestStatisticReferences(%s): %v", prevPartition, err)
+	}
+	if !hasRefs {
+		t.Fatalf("PartitionHasLatestStatisticReferences(%s) = false, want true", prevPartition)
+	}
+
+	// Proxy export must return every proxy with all 2 latest check results.
+	var exportedProxies int
+	var exportedResults int
+	var proxiesWithoutResults int
+	err = StreamProxiesForExport(ctx, a.ID, dto.ExportSettings{}, 100, func(batch []domain.Proxy) error {
+		for _, p := range batch {
+			exportedProxies++
+			exportedResults += len(p.Statistics)
+			if len(p.Statistics) == 0 {
+				proxiesWithoutResults++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StreamProxiesForExport: %v", err)
+	}
+	if exportedProxies != len(proxies) || exportedResults != totalStats || proxiesWithoutResults != 0 {
+		t.Fatalf("export = %d proxies, %d results, %d missing; want %d proxies, %d results, 0 missing",
+			exportedProxies, exportedResults, proxiesWithoutResults, len(proxies), totalStats)
 	}
 }

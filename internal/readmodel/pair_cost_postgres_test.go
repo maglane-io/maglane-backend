@@ -118,7 +118,7 @@ SELECT ?,n,'192.0.2.1','192.0.2.1',3128,'active',FALSE,FALSE,'2026-09-01'::times
 		t.Fatal(err)
 	}
 	definitions := proxyFilterIndexDefinitions(t, db)
-	if len(definitions) != 10 {
+	if len(definitions) != 11 {
 		t.Fatal("fixture is missing final physical projection indexes", len(definitions), definitions)
 	}
 	t.Logf("fixture routes=%d owners=8 managed/latest/projection=%d reputation=%d validated_FKs=%d projection_indexes=%d setup_seconds=%.3f", routes, routes*8, routes, len(foreignKeys), len(definitions), time.Since(start).Seconds())

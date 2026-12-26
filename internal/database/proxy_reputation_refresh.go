@@ -21,6 +21,15 @@ func queueProxyReputationRefresh(tx *gorm.DB, proxyIDs []uint64) error {
 	proxyIDs = append([]uint64(nil), proxyIDs...)
 	sort.Slice(proxyIDs, func(i, j int) bool { return proxyIDs[i] < proxyIDs[j] })
 	now := time.Now().UTC()
+	if len(proxyIDs) >= 32 && pg.IsPostgresDialect(tx) {
+		return tx.Exec(`
+			INSERT INTO proxy_reputation_refreshes (proxy_id, version, requested_at, lease_until)
+			SELECT v.proxy_id, 1, ?, ?
+			FROM unnest(?::bigint[]) AS v(proxy_id)
+			ON CONFLICT (proxy_id) DO UPDATE
+			SET version = proxy_reputation_refreshes.version + 1
+		`, now, time.Time{}, pg.Uint64Array(proxyIDs)).Error
+	}
 	for start := 0; start < len(proxyIDs); start += 1000 {
 		jobs := make([]domain.ProxyReputationRefresh, 0, min(1000, len(proxyIDs)-start))
 		for _, id := range proxyIDs[start:min(start+1000, len(proxyIDs))] {

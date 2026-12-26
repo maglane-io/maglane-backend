@@ -83,12 +83,9 @@ func TestCheckerEvidencePersistenceOperationBudgetPostgres(t *testing.T) {
 					baselineCount = maxQueries
 				}
 			}
-			// Latest rows are chunked only when fanout crosses the parameter-safe batch.
-			if workspaces == 1 && attributedCount != baselineCount-1 {
-				t.Fatalf("one workspace statement budget changed: %d -> %d", baselineCount, attributedCount)
-			}
-			if workspaces == 8 && attributedCount-baselineCount != 2 {
-				t.Fatalf("eight workspace chunk budget changed: %d -> %d", baselineCount, attributedCount)
+			// Latest rows use a single unnest upsert on PostgreSQL regardless of fanout.
+			if attributedCount != baselineCount-1 {
+				t.Fatalf("%d workspace statement budget changed: %d -> %d", workspaces, baselineCount, attributedCount)
 			}
 		})
 	}

@@ -174,3 +174,16 @@ func TestIsLikelyProxyIPSearchRecognizesBothAddressFamilies(t *testing.T) {
 		}
 	}
 }
+
+func TestCanUseIndexedProxyTextSearchExcludesLikeWildcards(t *testing.T) {
+	for _, search := range []string{"germany", "special", "no-such-term", "proxy123"} {
+		if !canUseIndexedProxyTextSearch(search) {
+			t.Errorf("canUseIndexedProxyTextSearch(%q) = false, want true", search)
+		}
+	}
+	for _, search := range []string{"", "de", "alive", "dead", "3128", "a%b", "ger%many", "r_g", `foo\bar`} {
+		if canUseIndexedProxyTextSearch(search) {
+			t.Errorf("canUseIndexedProxyTextSearch(%q) = true, want false", search)
+		}
+	}
+}

@@ -52,6 +52,7 @@ func EnsureReadModelSchema(db *gorm.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_user_country ON user_proxy_filter_indexes (workspace_id, LOWER(country))`,
 		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_user_type ON user_proxy_filter_indexes (workspace_id, LOWER(estimated_type))`,
 		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_user_anonymity ON user_proxy_filter_indexes (workspace_id, LOWER(anonymity_level))`,
+		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_user_reputation_label ON user_proxy_filter_indexes (workspace_id, reputation_label)`,
 		`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_user_response_time ON user_proxy_filter_indexes (workspace_id, response_time ASC, proxy_id ASC)`,
 		`CREATE TABLE IF NOT EXISTS user_scrape_source_stats (
 			workspace_id bigint NOT NULL,

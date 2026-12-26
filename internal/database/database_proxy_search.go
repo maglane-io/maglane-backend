@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"maglane/internal/api/dto"
 	"maglane/internal/platform/pg"
@@ -88,7 +89,140 @@ func buildIPSearchNetwork(search string) (network string, fallbackPrefix string,
 	return strings.Join(canonicalParts, ".") + "/" + strconv.Itoa(len(octets)*8), strings.Join(fallbackParts, "."), exact, true
 }
 
-func buildProxySearchIDQuery(workspaceID uint, filterQuery *gorm.DB, lowerSearch string) *gorm.DB {
+func canUseIndexedProxyTextSearch(lowerSearch string) bool {
+	lowerSearch = strings.ToLower(strings.TrimSpace(lowerSearch))
+	if lowerSearch == "" || lowerSearch == "alive" || lowerSearch == "dead" {
+		return false
+	}
+	if _, err := strconv.ParseUint(lowerSearch, 10, 16); err == nil {
+		return false
+	}
+	if strings.ContainsAny(lowerSearch, "%_\\") {
+		return false
+	}
+	run := 0
+	for _, r := range lowerSearch {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			run++
+			if run >= 3 {
+				return true
+			}
+		} else {
+			run = 0
+		}
+	}
+	return false
+}
+
+func findMatchingProxyTextFilterValuesPostgres(db *gorm.DB, workspaceID uint, pattern string) (countries, types, anonymityLevels, reputationLabels []string, err error) {
+	var rows []proxyFilterValueRow
+	err = db.Raw(`
+		WITH RECURSIVE
+			country_vals(val) AS (
+				(SELECT LOWER(ufi.country) FROM user_proxy_filter_indexes ufi WHERE ufi.workspace_id = ? ORDER BY LOWER(ufi.country) LIMIT 1)
+				UNION ALL
+				SELECT (SELECT LOWER(ufi.country) FROM user_proxy_filter_indexes ufi WHERE ufi.workspace_id = ? AND LOWER(ufi.country) > prev.val ORDER BY LOWER(ufi.country) LIMIT 1)
+				FROM country_vals prev WHERE prev.val IS NOT NULL
+			),
+			type_vals(val) AS (
+				(SELECT LOWER(ufi.estimated_type) FROM user_proxy_filter_indexes ufi WHERE ufi.workspace_id = ? ORDER BY LOWER(ufi.estimated_type) LIMIT 1)
+				UNION ALL
+				SELECT (SELECT LOWER(ufi.estimated_type) FROM user_proxy_filter_indexes ufi WHERE ufi.workspace_id = ? AND LOWER(ufi.estimated_type) > prev.val ORDER BY LOWER(ufi.estimated_type) LIMIT 1)
+				FROM type_vals prev WHERE prev.val IS NOT NULL
+			),
+			anonymity_vals(val) AS (
+				(SELECT LOWER(ufi.anonymity_level) FROM user_proxy_filter_indexes ufi WHERE ufi.workspace_id = ? ORDER BY LOWER(ufi.anonymity_level) LIMIT 1)
+				UNION ALL
+				SELECT (SELECT LOWER(ufi.anonymity_level) FROM user_proxy_filter_indexes ufi WHERE ufi.workspace_id = ? AND LOWER(ufi.anonymity_level) > prev.val ORDER BY LOWER(ufi.anonymity_level) LIMIT 1)
+				FROM anonymity_vals prev WHERE prev.val IS NOT NULL
+			),
+			reputation_vals(val) AS (
+				(SELECT ufi.reputation_label FROM user_proxy_filter_indexes ufi WHERE ufi.workspace_id = ? ORDER BY ufi.reputation_label LIMIT 1)
+				UNION ALL
+				SELECT (SELECT ufi.reputation_label FROM user_proxy_filter_indexes ufi WHERE ufi.workspace_id = ? AND ufi.reputation_label > prev.val ORDER BY ufi.reputation_label LIMIT 1)
+				FROM reputation_vals prev WHERE prev.val IS NOT NULL
+			)
+		SELECT 'country' AS kind, val AS value FROM country_vals WHERE val IS NOT NULL AND val LIKE ?
+		UNION ALL
+		SELECT 'type' AS kind, val AS value FROM type_vals WHERE val IS NOT NULL AND val LIKE ?
+		UNION ALL
+		SELECT 'anonymity' AS kind, val AS value FROM anonymity_vals WHERE val IS NOT NULL AND val LIKE ?
+		UNION ALL
+		SELECT 'reputation' AS kind, val AS value FROM reputation_vals WHERE val IS NOT NULL AND val LIKE ?
+	`,
+		workspaceID, workspaceID,
+		workspaceID, workspaceID,
+		workspaceID, workspaceID,
+		workspaceID, workspaceID,
+		pattern, pattern, pattern, pattern,
+	).Scan(&rows).Error
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	for _, row := range rows {
+		switch row.Kind {
+		case "country":
+			countries = append(countries, row.Value)
+		case "type":
+			types = append(types, row.Value)
+		case "anonymity":
+			anonymityLevels = append(anonymityLevels, row.Value)
+		case "reputation":
+			reputationLabels = append(reputationLabels, row.Value)
+		}
+	}
+	return countries, types, anonymityLevels, reputationLabels, nil
+}
+
+func buildProxySearchIDQuery(workspaceID uint, filterQuery *gorm.DB, lowerSearch string) (*gorm.DB, bool) {
+	if pg.IsPostgresDialect(pg.DB) && canUseIndexedProxyTextSearch(lowerSearch) {
+		pattern := "%" + strings.ToLower(strings.TrimSpace(lowerSearch)) + "%"
+		countries, types, anonymityLevels, reputationLabels, err := findMatchingProxyTextFilterValuesPostgres(pg.DB, workspaceID, pattern)
+		if err == nil {
+			branches := make([]any, 0, 6)
+			hostBranch := pg.DB.Table("proxies p").
+				Select("ufi.proxy_id AS id").
+				Joins("JOIN user_proxy_filter_indexes ufi ON ufi.workspace_id = ? AND ufi.proxy_id = p.id", workspaceID).
+				Where("LOWER(COALESCE(p.host, '')) LIKE ?", pattern)
+			tagBranch := pg.DB.Table("proxy_tags pt").
+				Select("ufi.proxy_id AS id").
+				Joins("JOIN proxy_tag_assignments pta ON pta.workspace_id = pt.workspace_id AND pta.proxy_tag_id = pt.id").
+				Joins("JOIN user_proxy_filter_indexes ufi ON ufi.workspace_id = pta.workspace_id AND ufi.proxy_id = pta.proxy_id").
+				Where("pt.workspace_id = ? AND pt.name_key LIKE ?", workspaceID, pattern)
+			branches = append(branches, hostBranch, tagBranch)
+			if len(countries) > 0 {
+				branches = append(branches, pg.DB.Table("user_proxy_filter_indexes ufi").
+					Select("ufi.proxy_id AS id").
+					Where("ufi.workspace_id = ? AND LOWER(ufi.country) IN ?", workspaceID, countries))
+			}
+			if len(types) > 0 {
+				branches = append(branches, pg.DB.Table("user_proxy_filter_indexes ufi").
+					Select("ufi.proxy_id AS id").
+					Where("ufi.workspace_id = ? AND LOWER(ufi.estimated_type) IN ?", workspaceID, types))
+			}
+			if len(anonymityLevels) > 0 {
+				branches = append(branches, pg.DB.Table("user_proxy_filter_indexes ufi").
+					Select("ufi.proxy_id AS id").
+					Where("ufi.workspace_id = ? AND LOWER(ufi.anonymity_level) IN ?", workspaceID, anonymityLevels))
+			}
+			if len(reputationLabels) > 0 {
+				branches = append(branches, pg.DB.Table("user_proxy_filter_indexes ufi").
+					Select("ufi.proxy_id AS id").
+					Where("ufi.workspace_id = ? AND ufi.reputation_label IN ?", workspaceID, reputationLabels))
+			}
+			placeholders := make([]string, len(branches))
+			for i := range placeholders {
+				placeholders[i] = "(?)"
+			}
+			query := pg.DB.Table("("+strings.Join(placeholders, " UNION ")+") AS text_matched", branches...).
+				Select("text_matched.id AS id")
+			if filterQuery != nil {
+				query = query.Where("text_matched.id IN (?)", filterQuery)
+			}
+			return query, true
+		}
+	}
+
 	query := pg.DB.Table("user_proxy_filter_indexes ufi").
 		Select("ufi.proxy_id AS id").
 		Where("ufi.workspace_id = ?", workspaceID)
@@ -97,7 +231,7 @@ func buildProxySearchIDQuery(workspaceID uint, filterQuery *gorm.DB, lowerSearch
 		query = query.Where("ufi.proxy_id IN (?)", filterQuery)
 	}
 
-	return applyProxySearchQueryForWorkspace(query, workspaceID, lowerSearch)
+	return applyProxySearchQueryForWorkspace(query, workspaceID, lowerSearch), false
 }
 
 func buildProxyIPSearchIDQuery(workspaceID uint, filterQuery *gorm.DB, network, fallbackPrefix, lowerSearch string, exact bool) *gorm.DB {
@@ -146,7 +280,7 @@ func applyProxySearchQuery(query *gorm.DB, lowerSearch string) *gorm.DB {
 }
 
 func applyProxySearchQueryForWorkspace(query *gorm.DB, workspaceID uint, lowerSearch string) *gorm.DB {
-	if pg.IsPostgresDialect(query) && !strings.ContainsRune(lowerSearch, '\x1f') {
+	if pg.IsPostgresDialect(query) && !strings.ContainsAny(lowerSearch, "%_\\\x1f") {
 		whereSQL, args := buildProxySearchPredicatePostgres(workspaceID, lowerSearch)
 		if whereSQL == "" || len(args) == 0 {
 			return query
@@ -164,8 +298,9 @@ func buildProxySearchPredicatePostgres(workspaceID uint, lowerSearch string) (st
 
 	pattern := "%" + lowerSearch + "%"
 	// Fold all searched text columns into one LOWER(...) + LIKE check per row
-	// (using ASCII unit separator so cross-column matches cannot occur) and use
-	// an uncorrelated tag subquery so PostgreSQL hashes matching tag proxy IDs once.
+	// (callers exclude LIKE wildcards/escapes and ASCII unit separator so
+	// cross-column matches cannot occur) and use an uncorrelated tag subquery
+	// so PostgreSQL hashes matching tag proxy IDs once.
 	conditions := []string{
 		"LOWER(COALESCE(ufi.host, '') || E'\\x1f' || ufi.estimated_type || E'\\x1f' || ufi.country || E'\\x1f' || ufi.anonymity_level || E'\\x1f' || ufi.reputation_label) LIKE ?",
 		"ufi.proxy_id IN (SELECT pta.proxy_id FROM proxy_tag_assignments pta JOIN proxy_tags pt ON pt.id = pta.proxy_tag_id AND pt.workspace_id = pta.workspace_id WHERE pta.workspace_id = ? AND pt.name_key LIKE ?)",

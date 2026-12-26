@@ -132,7 +132,7 @@ func GetProxyInfoPageWithFiltersAndOptions(
 	}
 
 	if !isLikelyProxyIPSearch(lowerSearch) {
-		matchedProxyIDs := buildProxySearchIDQuery(workspaceID, filterQuery, lowerSearch)
+		matchedProxyIDs, indexed := buildProxySearchIDQuery(workspaceID, filterQuery, lowerSearch)
 
 		var total int64
 		if err := matchedProxyIDs.Session(&gorm.Session{}).Select("*").Count(&total).Error; err != nil {
@@ -145,7 +145,7 @@ func GetProxyInfoPageWithFiltersAndOptions(
 
 		offset := (page - 1) * pageSize
 		pageQuery := query
-		if len(filters.ReputationLabels) > 0 {
+		if (indexed && total <= 1000) || len(filters.ReputationLabels) > 0 {
 			pageQuery = pageQuery.Joins("JOIN (?) AS matched ON matched.id = ufi.proxy_id", matchedProxyIDs)
 		} else {
 			pageQuery = applyProxySearchQueryForWorkspace(pageQuery, workspaceID, lowerSearch)

@@ -2,9 +2,12 @@ package evidence
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"maglane/internal/domain"
@@ -203,32 +206,54 @@ func EnsureResponseBodyIDs(tx *gorm.DB, bodies map[string]time.Time) (map[string
 		lastSeenAt time.Time
 	}, len(entries))
 	isPostgres := pg.IsPostgresDialect(tx)
-	chunkSize := 500
+	const sqliteChunkSize = 500
 	if isPostgres {
-		chunkSize = 2000
-	}
-	for start := 0; start < len(hashes); start += chunkSize {
-		var rows []struct {
-			ID         int32
-			BodyHash   []byte
-			LastSeenAt time.Time
-		}
-		if err := tx.Table("proxy_response_bodies").
-			Select("id, body_hash, last_seen_at").
-			Where("body_hash IN ?", hashes[start:min(start+chunkSize, len(hashes))]).
-			Scan(&rows).Error; err != nil {
+		rows, err := tx.Raw(
+			`SELECT id, body_hash, last_seen_at FROM proxy_response_bodies WHERE body_hash = ANY(?::bytea[])`,
+			pg.ByteaArray(hashes),
+		).Rows()
+		if err != nil {
 			return nil, fmt.Errorf("select response bodies: %w", err)
 		}
-		for _, row := range rows {
-			existing[string(row.BodyHash)] = struct {
+		defer rows.Close()
+		for rows.Next() {
+			var id int32
+			var bodyHash []byte
+			var lastSeenAt time.Time
+			if err := rows.Scan(&id, &bodyHash, &lastSeenAt); err != nil {
+				return nil, fmt.Errorf("scan response bodies: %w", err)
+			}
+			existing[string(bodyHash)] = struct {
 				id         int32
 				lastSeenAt time.Time
-			}{id: row.ID, lastSeenAt: row.LastSeenAt}
+			}{id: id, lastSeenAt: lastSeenAt}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("iterate response bodies: %w", err)
+		}
+	} else {
+		for start := 0; start < len(hashes); start += sqliteChunkSize {
+			var rows []struct {
+				ID         int32
+				BodyHash   []byte
+				LastSeenAt time.Time
+			}
+			if err := tx.Table("proxy_response_bodies").
+				Select("id, body_hash, last_seen_at").
+				Where("body_hash IN ?", hashes[start:min(start+sqliteChunkSize, len(hashes))]).
+				Scan(&rows).Error; err != nil {
+				return nil, fmt.Errorf("select response bodies: %w", err)
+			}
+			for _, row := range rows {
+				existing[string(row.BodyHash)] = struct {
+					id         int32
+					lastSeenAt time.Time
+				}{id: row.ID, lastSeenAt: row.LastSeenAt}
+			}
 		}
 	}
 
-	var encoder domain.ResponseBodyEncoder
-	missingRows := make([]domain.ProxyResponseBody, 0)
+	missingEntries := make([]bodyEntry, 0)
 	missingHashes := make([][]byte, 0)
 	staleIDs := make([]int32, 0)
 	var latestSeen time.Time
@@ -244,32 +269,25 @@ func EnsureResponseBodyIDs(tx *gorm.DB, bodies map[string]time.Time) (map[string
 			}
 			continue
 		}
-		missingRows = append(missingRows, domain.ProxyResponseBody{
-			BodyHash:   entry.hash,
-			Body:       encoder.Encode(entry.raw),
-			LastSeenAt: entry.seenAt,
-		})
+		missingEntries = append(missingEntries, entry)
 		missingHashes = append(missingHashes, entry.hash)
 	}
 
 	if len(staleIDs) > 0 {
 		sort.Slice(staleIDs, func(i, j int) bool { return staleIDs[i] < staleIDs[j] })
 		if isPostgres {
-			for start := 0; start < len(staleIDs); start += chunkSize {
-				chunk := staleIDs[start:min(start+chunkSize, len(staleIDs))]
-				if err := tx.Exec(`
-					UPDATE proxy_response_bodies prb
-					SET last_seen_at = ?
-					FROM (
-						SELECT id FROM proxy_response_bodies
-						WHERE id IN ? AND last_seen_at < ?
-						ORDER BY id ASC
-						FOR UPDATE
-					) locked
-					WHERE prb.id = locked.id
-				`, latestSeen, chunk, latestSeen).Error; err != nil {
-					return nil, fmt.Errorf("touch response bodies: %w", err)
-				}
+			if err := tx.Exec(`
+				UPDATE proxy_response_bodies prb
+				SET last_seen_at = ?
+				FROM (
+					SELECT id FROM proxy_response_bodies
+					WHERE id = ANY(?::integer[]) AND last_seen_at < ?
+					ORDER BY id ASC
+					FOR UPDATE
+				) locked
+				WHERE prb.id = locked.id
+			`, latestSeen, pg.Int32Array(staleIDs), latestSeen).Error; err != nil {
+				return nil, fmt.Errorf("touch response bodies: %w", err)
 			}
 		} else {
 			if err := tx.Table("proxy_response_bodies").
@@ -280,32 +298,102 @@ func EnsureResponseBodyIDs(tx *gorm.DB, bodies map[string]time.Time) (map[string
 		}
 	}
 
-	if len(missingRows) > 0 {
+	if len(missingEntries) > 0 {
+		encodedBodies := make([][]byte, len(missingEntries))
+		workers := 1
+		if len(missingEntries) >= 128 {
+			workers = min(runtime.GOMAXPROCS(0), len(missingEntries)/64)
+			if workers > 8 {
+				workers = 8
+			}
+		}
+		if workers <= 1 {
+			var encoder domain.ResponseBodyEncoder
+			for i, entry := range missingEntries {
+				encodedBodies[i] = encoder.Encode(entry.raw)
+			}
+		} else {
+			var wg sync.WaitGroup
+			chunk := (len(missingEntries) + workers - 1) / workers
+			for w := 0; w < workers; w++ {
+				start := w * chunk
+				if start >= len(missingEntries) {
+					break
+				}
+				end := min(start+chunk, len(missingEntries))
+				wg.Add(1)
+				go func(start, end int) {
+					defer wg.Done()
+					var encoder domain.ResponseBodyEncoder
+					for i := start; i < end; i++ {
+						encodedBodies[i] = encoder.Encode(missingEntries[i].raw)
+					}
+				}(start, end)
+			}
+			wg.Wait()
+		}
+
 		unresolvedHashes := missingHashes
 		if isPostgres {
-			const insertBatchSize = 1500
-			for start := 0; start < len(missingRows); start += insertBatchSize {
-				batch := missingRows[start:min(start+insertBatchSize, len(missingRows))]
-				values := make([]string, len(batch))
-				args := make([]any, 0, len(batch)*3)
-				for i, row := range batch {
-					values[i] = "(?, ?, ?)"
-					args = append(args, row.LastSeenAt, row.BodyHash, row.Body)
+			hashBlob := make([]byte, 0, len(missingEntries)*32)
+			totalBodyBytes := 0
+			minSeen := missingEntries[0].seenAt
+			maxSeen := missingEntries[0].seenAt
+			for i, entry := range missingEntries {
+				totalBodyBytes += len(encodedBodies[i])
+				if entry.seenAt.Before(minSeen) {
+					minSeen = entry.seenAt
 				}
-				var inserted []struct {
-					ID       int32
-					BodyHash []byte
+				if entry.seenAt.After(maxSeen) {
+					maxSeen = entry.seenAt
 				}
-				query := `INSERT INTO proxy_response_bodies (last_seen_at, body_hash, body) VALUES ` +
-					strings.Join(values, ",") +
-					` ON CONFLICT (body_hash) DO NOTHING RETURNING id, body_hash`
-				if err := tx.Raw(query, args...).Scan(&inserted).Error; err != nil {
+			}
+			bodyBlob := make([]byte, 0, totalBodyBytes)
+			bodyOffs := make([]int32, len(missingEntries))
+			bodyLens := make([]int32, len(missingEntries))
+			for i, entry := range missingEntries {
+				hashBlob = append(hashBlob, entry.hash...)
+				bodyOffs[i] = int32(len(bodyBlob) + 1)
+				bodyLens[i] = int32(len(encodedBodies[i]))
+				bodyBlob = append(bodyBlob, encodedBodies[i]...)
+			}
+			var packed []byte
+			if maxSeen.Sub(minSeen) <= time.Minute {
+				if err := tx.Raw(`
+					WITH ins AS (
+						INSERT INTO proxy_response_bodies (last_seen_at, body_hash, body)
+						SELECT ?, substr(?::bytea, (v.ord::int * 32 - 31), 32), substr(?::bytea, v.off, v.len)
+						FROM unnest(?::integer[], ?::integer[]) WITH ORDINALITY AS v(off, len, ord)
+						ON CONFLICT (body_hash) DO NOTHING
+						RETURNING id, body_hash
+					)
+					SELECT COALESCE(string_agg(int4send(id) || body_hash, ''::bytea), ''::bytea) FROM ins
+				`, maxSeen, pg.RawBytes(hashBlob), pg.RawBytes(bodyBlob), pg.Int32Array(bodyOffs), pg.Int32Array(bodyLens)).Row().Scan(&packed); err != nil {
 					return nil, fmt.Errorf("insert response bodies: %w", err)
 				}
-				for _, row := range inserted {
-					if entry, ok := byHash[string(row.BodyHash)]; ok {
-						result[entry.raw] = row.ID
-					}
+			} else {
+				seenAtTimes := make([]time.Time, len(missingEntries))
+				for i, entry := range missingEntries {
+					seenAtTimes[i] = entry.seenAt
+				}
+				if err := tx.Raw(`
+					WITH ins AS (
+						INSERT INTO proxy_response_bodies (last_seen_at, body_hash, body)
+						SELECT v.last_seen_at, substr(?::bytea, (v.ord::int * 32 - 31), 32), substr(?::bytea, v.off, v.len)
+						FROM unnest(?::timestamptz[], ?::integer[], ?::integer[]) WITH ORDINALITY AS v(last_seen_at, off, len, ord)
+						ON CONFLICT (body_hash) DO NOTHING
+						RETURNING id, body_hash
+					)
+					SELECT COALESCE(string_agg(int4send(id) || body_hash, ''::bytea), ''::bytea) FROM ins
+				`, pg.RawBytes(hashBlob), pg.RawBytes(bodyBlob), pg.TimestamptzArray(seenAtTimes), pg.Int32Array(bodyOffs), pg.Int32Array(bodyLens)).Row().Scan(&packed); err != nil {
+					return nil, fmt.Errorf("insert response bodies: %w", err)
+				}
+			}
+			for pos := 0; pos+36 <= len(packed); pos += 36 {
+				id := int32(binary.BigEndian.Uint32(packed[pos : pos+4]))
+				key := string(packed[pos+4 : pos+36])
+				if entry, ok := byHash[key]; ok {
+					result[entry.raw] = id
 				}
 			}
 			unresolvedHashes = make([][]byte, 0)
@@ -314,28 +402,52 @@ func EnsureResponseBodyIDs(tx *gorm.DB, bodies map[string]time.Time) (map[string
 					unresolvedHashes = append(unresolvedHashes, hash)
 				}
 			}
+			if len(unresolvedHashes) > 0 {
+				var resolvedPacked []byte
+				if err := tx.Raw(
+					`SELECT COALESCE(string_agg(int4send(id) || body_hash, ''::bytea), ''::bytea) FROM proxy_response_bodies WHERE body_hash = ANY(?::bytea[])`,
+					pg.ByteaArray(unresolvedHashes),
+				).Row().Scan(&resolvedPacked); err != nil {
+					return nil, fmt.Errorf("resolve response bodies: %w", err)
+				}
+				for pos := 0; pos+36 <= len(resolvedPacked); pos += 36 {
+					id := int32(binary.BigEndian.Uint32(resolvedPacked[pos : pos+4]))
+					key := string(resolvedPacked[pos+4 : pos+36])
+					if entry, ok := byHash[key]; ok {
+						result[entry.raw] = id
+					}
+				}
+			}
 		} else {
+			missingRows := make([]domain.ProxyResponseBody, len(missingEntries))
+			for i, entry := range missingEntries {
+				missingRows[i] = domain.ProxyResponseBody{
+					BodyHash:   entry.hash,
+					Body:       encodedBodies[i],
+					LastSeenAt: entry.seenAt,
+				}
+			}
 			if err := tx.Clauses(clause.OnConflict{
 				Columns:   []clause.Column{{Name: "body_hash"}},
 				DoNothing: true,
 			}).CreateInBatches(&missingRows, 500).Error; err != nil {
 				return nil, fmt.Errorf("insert response bodies: %w", err)
 			}
-		}
-		for start := 0; start < len(unresolvedHashes); start += chunkSize {
-			var rows []struct {
-				ID       int32
-				BodyHash []byte
-			}
-			if err := tx.Table("proxy_response_bodies").
-				Select("id, body_hash").
-				Where("body_hash IN ?", unresolvedHashes[start:min(start+chunkSize, len(unresolvedHashes))]).
-				Scan(&rows).Error; err != nil {
-				return nil, fmt.Errorf("resolve response bodies: %w", err)
-			}
-			for _, row := range rows {
-				if entry, ok := byHash[string(row.BodyHash)]; ok {
-					result[entry.raw] = row.ID
+			for start := 0; start < len(unresolvedHashes); start += sqliteChunkSize {
+				var rows []struct {
+					ID       int32
+					BodyHash []byte
+				}
+				if err := tx.Table("proxy_response_bodies").
+					Select("id, body_hash").
+					Where("body_hash IN ?", unresolvedHashes[start:min(start+sqliteChunkSize, len(unresolvedHashes))]).
+					Scan(&rows).Error; err != nil {
+					return nil, fmt.Errorf("resolve response bodies: %w", err)
+				}
+				for _, row := range rows {
+					if entry, ok := byHash[string(row.BodyHash)]; ok {
+						result[entry.raw] = row.ID
+					}
 				}
 			}
 		}
