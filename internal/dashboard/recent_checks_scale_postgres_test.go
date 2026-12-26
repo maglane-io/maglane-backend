@@ -35,7 +35,7 @@ func TestRecentChecksEvidenceLookupsAreBoundedPostgres(t *testing.T) {
 	if err != nil || snapshot == nil {
 		t.Fatal("load checker workspace", err)
 	}
-	key := snapshot.Default.Keys[0]
+	keyID := snapshot.Default.KeyIDs[0]
 	if err := schema.EnsureReadModelSchema(db); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestRecentChecksEvidenceLookupsAreBoundedPostgres(t *testing.T) {
 	}{
 		{`INSERT INTO proxies (id,host,ip_address,port,country,estimated_type) SELECT n,'192.0.2.2','192.0.2.2',8080,'','' FROM generate_series(100,?) n`, []any{98 + routes}},
 		{`INSERT INTO user_proxies (workspace_id,proxy_id,state) SELECT ?,n,'active' FROM generate_series(100,?) n`, []any{a.ID, 98 + routes}},
-		{`INSERT INTO proxy_latest_statistics (workspace_id,config_key,proxy_id,protocol_id,alive,statistic_id,response_time,checked_at) SELECT workspace_id,?,proxy_id,1,proxy_id%2=0,proxy_id,50,'2026-10-01'::timestamptz+proxy_id*interval '1 second' FROM user_proxies WHERE workspace_id=? AND proxy_id>=100`, []any{key, a.ID}},
+		{`INSERT INTO proxy_latest_statistics (workspace_id,config_id,proxy_id,protocol_id,alive,statistic_id,response_time,checked_at) SELECT workspace_id,?,proxy_id,1,proxy_id%2=0,proxy_id,50,'2026-10-01'::timestamptz+proxy_id*interval '1 second' FROM user_proxies WHERE workspace_id=? AND proxy_id>=100`, []any{keyID, a.ID}},
 		{`INSERT INTO user_proxy_filter_indexes (workspace_id,proxy_id,host,ip_address,port,state,alive,latest_check) SELECT workspace_id,proxy_id,'192.0.2.2','192.0.2.2',8080,'active',proxy_id%2=0,'2026-10-01'::timestamptz+proxy_id*interval '1 second' FROM user_proxies WHERE workspace_id=? AND proxy_id>=100`, []any{a.ID}},
 	} {
 		if err := db.Exec(stmt.sql, stmt.args...).Error; err != nil {

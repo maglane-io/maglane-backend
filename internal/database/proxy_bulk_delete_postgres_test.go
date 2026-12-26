@@ -58,10 +58,13 @@ func seedBulkDeletePostgres(t *testing.T, routes int) (*gorm.DB, domain.Workspac
 		timeout := uint16(2000)
 		a.CheckerConfig.Rules[i] = dto.TagCheckerRule{TagID: tag.ID, Mode: "replace", Protocols: []string{"http"}, Timeout: &timeout}
 	}
-	if err := db.Model(&a).Updates(map[string]any{"checker_config": a.CheckerConfig, "checker_generation": 1, "checker_http_key": "bulk-default"}).Error; err != nil {
+	bulkDefaultID := ensureTestConfigID(t, db, a.ID, "bulk-default")
+	bulkOverrideID := ensureTestConfigID(t, db, a.ID, "bulk-override")
+	otherDefaultID := ensureTestConfigID(t, db, b.ID, "other-default")
+	if err := db.Model(&a).Updates(map[string]any{"checker_config": a.CheckerConfig, "checker_generation": 1, "checker_http_key": "bulk-default", "checker_http_config_id": bulkDefaultID}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Model(&b).Updates(map[string]any{"checker_generation": 1, "checker_http_key": "other-default"}).Error; err != nil {
+	if err := db.Model(&b).Updates(map[string]any{"checker_generation": 1, "checker_http_key": "other-default", "checker_http_config_id": otherDefaultID}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := schema.EnsureCheckerSettingsSchema(db); err != nil {
@@ -80,8 +83,8 @@ SELECT n,'192.0.2.2',8080,'','',decode(md5(n::text),'hex') FROM generate_series(
 SELECT ?,n,'active' FROM generate_series(2,?) n`, []any{a.ID, routes}},
 		// Foreign-key plans must see the populated ownership table.
 		{`ANALYZE user_proxies`, nil},
-		{`INSERT INTO proxy_checker_plans (workspace_id,proxy_id,protocol_id,config_key,transport)
-SELECT workspace_id,proxy_id,1,'bulk-override','tcp' FROM user_proxies WHERE workspace_id=? AND proxy_id%4<>0`, []any{a.ID}},
+		{`INSERT INTO proxy_checker_plans (workspace_id,proxy_id,protocol_id,config_id,transport)
+SELECT workspace_id,proxy_id,1,?,'tcp' FROM user_proxies WHERE workspace_id=? AND proxy_id%4<>0`, []any{bulkOverrideID, a.ID}},
 		{`INSERT INTO scrape_sites (id,url)
 SELECT n,'https://source-'||n||'.example.test/proxies' FROM generate_series(1,41) n`, nil},
 		{`INSERT INTO user_scrape_site (workspace_id,scrape_site_id,fetch_mode)
@@ -90,9 +93,9 @@ SELECT ?,n,'http' FROM generate_series(1,41) n`, []any{a.ID}},
 		{`INSERT INTO proxy_scrape_site (proxy_id,scrape_site_id)
 SELECT n,1 FROM generate_series(1,?) n UNION ALL
 SELECT n,2+((n/2)%40) FROM generate_series(1,?) n WHERE n%2=0`, []any{routes, routes}},
-		{`INSERT INTO proxy_latest_statistics (workspace_id,config_key,proxy_id,protocol_id,alive,statistic_id,checked_at)
-SELECT workspace_id,CASE WHEN workspace_id=? THEN CASE WHEN proxy_id%4<>0 THEN 'bulk-override' ELSE 'bulk-default' END ELSE 'other-default' END,
-proxy_id,1,proxy_id%2=0,proxy_id,CURRENT_TIMESTAMP FROM user_proxies`, []any{a.ID}},
+		{`INSERT INTO proxy_latest_statistics (workspace_id,config_id,proxy_id,protocol_id,alive,statistic_id,checked_at)
+SELECT workspace_id,CASE WHEN workspace_id=? THEN CASE WHEN proxy_id%4<>0 THEN CAST(? AS integer) ELSE CAST(? AS integer) END ELSE CAST(? AS integer) END,
+proxy_id,1,proxy_id%2=0,proxy_id,CURRENT_TIMESTAMP FROM user_proxies`, []any{a.ID, bulkOverrideID, bulkDefaultID, otherDefaultID}},
 		{`INSERT INTO user_proxy_filter_indexes (workspace_id,proxy_id,host,port,state,alive)
 SELECT workspace_id,proxy_id,'192.0.2.2',8080,'active',proxy_id%2=0 FROM user_proxies`, nil},
 	} {
@@ -363,7 +366,8 @@ func TestBulkProxyDeletionParallelUntaggedRestoresDirtyFlagPostgres(t *testing.T
 	// excluding proxy_id=4 from the deleted slice so reserveBulkDeleteCheckerRevision
 	// reserves a revision, parallel chunks find zero affected routes, and
 	// reconcileBulkDeleteCheckerRevision cleanly restores checker_dirty=false.
-	if err := db.Exec(`INSERT INTO proxy_checker_plans (workspace_id,proxy_id,protocol_id,config_key,transport) VALUES (?,4,1,'bulk-override','tcp')`, a.ID).Error; err != nil {
+	bulkOverrideID := ensureTestConfigID(t, db, a.ID, "bulk-override")
+	if err := db.Exec(`INSERT INTO proxy_checker_plans (workspace_id,proxy_id,protocol_id,config_id,transport) VALUES (?,4,1,?,'tcp')`, a.ID, bulkOverrideID).Error; err != nil {
 		t.Fatal(err)
 	}
 	deleteIDs := make([]int, 0, routes-2)

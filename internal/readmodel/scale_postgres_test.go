@@ -61,6 +61,25 @@ func TestReadModelProjectionScopesPopulatedEvidencePostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := db.Exec(`INSERT INTO checker_configs (workspace_id, config_key)
+SELECT id, checker_http_key FROM workspaces WHERE checker_http_key <> ''
+UNION ALL SELECT id, checker_https_key FROM workspaces WHERE checker_https_key <> ''
+UNION ALL SELECT id, 'obsolete' FROM workspaces WHERE checker_generation = 1`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`UPDATE workspaces w SET
+checker_http_config_id = COALESCE((SELECT id FROM checker_configs cc WHERE cc.workspace_id = w.id AND cc.config_key = w.checker_http_key), 0),
+checker_https_config_id = COALESCE((SELECT id FROM checker_configs cc WHERE cc.workspace_id = w.id AND cc.config_key = w.checker_https_key), 0)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&workspaces[0], workspaces[0].ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	overrideKeys, err := evidence.EnsureCheckerConfigIDs(db, []evidence.CheckerConfigKey{{WorkspaceID: workspaces[0].ID, ConfigKey: "override-quic"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	overrideQuicID := overrideKeys[evidence.CheckerConfigKey{WorkspaceID: workspaces[0].ID, ConfigKey: "override-quic"}]
 	legacy := domain.Workspace{Name: "Generation-zero owner"}
 	if err := db.Create(&legacy).Error; err != nil {
 		t.Fatal(err)
@@ -89,8 +108,8 @@ SELECT n,'192.0.2.1',8080,'N/A','N/A' FROM generate_series(1,?::bigint) n`, []an
 		// Foreign-key checks cache plans too. Refresh each newly populated parent
 		// before a bulk insert can plan its lookups as if the parent were empty.
 		{`ANALYZE proxies`, nil},
-		{`INSERT INTO proxy_reputations (proxy_id,kind,score,label,calculated_at,updated_at)
-SELECT n,'overall',83,'good',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP FROM generate_series(1,?::bigint) n`, []any{routes + 1}},
+		{`INSERT INTO proxy_reputations (proxy_id,kind,score,label,calculated_at)
+SELECT n,'overall',83,'good',CURRENT_TIMESTAMP FROM generate_series(1,?::bigint) n`, []any{routes + 1}},
 		{`ANALYZE workspaces`, nil},
 		{`INSERT INTO user_proxies (workspace_id,proxy_id,state)
 SELECT w.id,n,'active' FROM workspaces w CROSS JOIN generate_series(1,?::bigint) n WHERE w.checker_generation=1`, []any{routes}},
@@ -99,16 +118,17 @@ SELECT w.id,n,'active' FROM workspaces w CROSS JOIN generate_series(1,?::bigint)
 		{`UPDATE user_proxies SET pause_reason='capacity' WHERE proxy_id=?`, []any{routes + 1}},
 		// Populate current and obsolete keys over unrelated routes as well as all
 		// candidates. A sparse/empty latest table hides the former global join.
-		{`INSERT INTO proxy_latest_statistics (workspace_id,config_key,proxy_id,protocol_id,alive,statistic_id,response_time,attempt,checked_at)
-SELECT w.id,k.key,n,1,CASE WHEN k.current THEN w.id%2=0 ELSE w.id%2<>0 END,n,37,1,
+		{`INSERT INTO proxy_latest_statistics (workspace_id,config_id,proxy_id,protocol_id,alive,statistic_id,response_time,attempt,checked_at)
+SELECT w.id,k.config_id,n,1,CASE WHEN k.current THEN w.id%2=0 ELSE w.id%2<>0 END,n,37,1,
 '2026-10-01'::timestamptz+CASE WHEN k.current THEN interval '0 seconds' ELSE interval '1 day' END
 FROM workspaces w CROSS JOIN generate_series(1,?::bigint) n
-CROSS JOIN LATERAL (VALUES (w.checker_http_key,TRUE),('obsolete',FALSE)) k(key,current)
+JOIN checker_configs cc_obs ON cc_obs.workspace_id = w.id AND cc_obs.config_key = 'obsolete'
+CROSS JOIN LATERAL (VALUES (w.checker_http_config_id,TRUE),(cc_obs.id,FALSE)) k(config_id,current)
 WHERE w.checker_generation=1 AND (n%4=0 OR n IN ?)`, []any{routes, ids}},
-		{`INSERT INTO proxy_checker_plans (workspace_id,proxy_id,protocol_id,config_key,transport) VALUES (?,1,2,'override-quic','quic')`, []any{workspaces[0].ID}},
-		{`INSERT INTO proxy_latest_statistics (workspace_id,config_key,transport_protocol,proxy_id,protocol_id,alive,statistic_id,response_time,checked_at)
-VALUES (?,'override-quic','quic',1,2,TRUE,2,7,'2026-10-03'),(?,?,'tcp',1,2,FALSE,3,99,'2026-10-04'),
-(0,'','',1,4,TRUE,4,13,'2026-10-05')`, []any{workspaces[0].ID, workspaces[0].ID, workspaces[0].CheckerHTTPSKey}},
+		{`INSERT INTO proxy_checker_plans (workspace_id,proxy_id,protocol_id,config_id,transport) VALUES (?,1,2,?,'quic')`, []any{workspaces[0].ID, overrideQuicID}},
+		{`INSERT INTO proxy_latest_statistics (workspace_id,config_id,transport_protocol,proxy_id,protocol_id,alive,statistic_id,response_time,checked_at)
+VALUES (?,?,'quic',1,2,TRUE,2,7,'2026-10-03'),(?,?,'tcp',1,2,FALSE,3,99,'2026-10-04'),
+(0,0,'',1,4,TRUE,4,13,'2026-10-05')`, []any{workspaces[0].ID, overrideQuicID, workspaces[0].ID, workspaces[0].CheckerHTTPSConfigID}},
 		{`UPDATE workspaces SET checker_dirty=TRUE WHERE id=?`, []any{workspaces[0].ID}},
 		{`INSERT INTO user_proxy_filter_indexes (workspace_id,proxy_id,host,port,updated_at)
 VALUES (?,?,'unchanged.example',8080,'2000-01-01')`, []any{workspaces[0].ID, routes}},

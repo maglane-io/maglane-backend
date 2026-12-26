@@ -19,6 +19,7 @@ func seedEvidencePrunePointers(t *testing.T, db *gorm.DB, count int) domain.Work
 	if err := db.Create(&workspace).Error; err != nil {
 		t.Fatal(err)
 	}
+	ensureTestWorkspaceConfigIDs(t, db, &workspace)
 	if err := db.Create(&domain.Protocol{ID: 1, Name: "http"}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +32,7 @@ func seedEvidencePrunePointers(t *testing.T, db *gorm.DB, count int) domain.Work
 		for _, row := range []any{&proxy,
 			&domain.ManagedProxy{WorkspaceID: workspace.ID, ProxyID: proxy.ID},
 			&domain.ProxyStatistic{ID: proxy.ID, ProxyID: proxy.ID, ProtocolID: 1, JudgeID: judge.ID, CreatedAt: time.Now().AddDate(0, 0, -60)},
-			&domain.ProxyLatestStatistic{WorkspaceID: workspace.ID, ConfigKey: "current", ProxyID: proxy.ID, ProtocolID: 1, Alive: true, StatisticID: proxy.ID, CheckedAt: time.Now()},
+			&domain.ProxyLatestStatistic{WorkspaceID: workspace.ID, ConfigID: workspace.CheckerHTTPConfigID, ConfigKey: "current", ProxyID: proxy.ID, ProtocolID: 1, Alive: true, StatisticID: proxy.ID, CheckedAt: time.Now()},
 		} {
 			if err := db.Create(row).Error; err != nil {
 				t.Fatal(err)
@@ -46,8 +47,9 @@ func seedEvidencePrunePointers(t *testing.T, db *gorm.DB, count int) domain.Work
 
 func TestCheckerEvidencePrunePagePortableFallback(t *testing.T) {
 	db := setupRotatingProxyTestDB(t)
-	seedEvidencePrunePointers(t, db, 3)
-	if err := db.Exec(`UPDATE proxy_latest_statistics SET config_key='obsolete' WHERE proxy_id=2`).Error; err != nil {
+	w := seedEvidencePrunePointers(t, db, 3)
+	obsoleteID := ensureTestConfigID(t, db, w.ID, "obsolete")
+	if err := db.Exec(`UPDATE proxy_latest_statistics SET config_id=? WHERE proxy_id=2`, obsoleteID).Error; err != nil {
 		t.Fatal(err)
 	}
 	page, err := PruneObsoleteCheckerEvidencePage(context.Background(), nil, 3)
@@ -65,20 +67,24 @@ func TestCheckerEvidencePrunePagesPreserveKeysAndOwnersPostgres(t *testing.T) {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}
+		ensureTestWorkspaceConfigIDs(t, db, row)
 	}
+	obsoleteID := ensureTestConfigID(t, db, w.ID, "obsolete")
+	overrideID := ensureTestConfigID(t, db, w.ID, "override")
+	dirtyObsoleteID := ensureTestConfigID(t, db, dirty.ID, "obsolete")
 	for _, statement := range []struct {
 		sql  string
 		args []any
 	}{
-		{`UPDATE proxy_latest_statistics SET config_key='obsolete' WHERE proxy_id=2`, nil},
-		{`UPDATE proxy_latest_statistics SET config_key='override' WHERE proxy_id=3`, nil},
-		{`INSERT INTO proxy_checker_plans (workspace_id,proxy_id,protocol_id,config_key,transport) VALUES (?,3,1,'override','quic'),(?,8,1,'','tcp')`, []any{w.ID, w.ID}},
-		{`UPDATE proxy_latest_statistics SET workspace_id=?,config_key='obsolete' WHERE proxy_id=4`, []any{dirty.ID}},
-		{`UPDATE proxy_latest_statistics SET config_key='' WHERE proxy_id=5`, nil},
+		{`UPDATE proxy_latest_statistics SET config_id=? WHERE proxy_id=2`, []any{obsoleteID}},
+		{`UPDATE proxy_latest_statistics SET config_id=? WHERE proxy_id=3`, []any{overrideID}},
+		{`INSERT INTO proxy_checker_plans (workspace_id,proxy_id,protocol_id,config_id,transport) VALUES (?,3,1,?,'quic'),(?,8,1,0,'tcp')`, []any{w.ID, overrideID, w.ID}},
+		{`UPDATE proxy_latest_statistics SET workspace_id=?,config_id=? WHERE proxy_id=4`, []any{dirty.ID, dirtyObsoleteID}},
+		{`UPDATE proxy_latest_statistics SET config_id=0 WHERE proxy_id=5`, nil},
 		{`DELETE FROM user_proxies WHERE workspace_id=? AND proxy_id=6`, []any{w.ID}},
 		{`UPDATE user_proxies SET state='paused' WHERE proxy_id=7`, nil},
 		{`INSERT INTO user_proxies (workspace_id,proxy_id,state) VALUES (?,9,'archived')`, []any{legacy.ID}},
-		{`UPDATE proxy_latest_statistics SET workspace_id=0,config_key='' WHERE proxy_id IN (9,10)`, nil},
+		{`UPDATE proxy_latest_statistics SET workspace_id=0,config_id=0 WHERE proxy_id IN (9,10)`, nil},
 		{`UPDATE proxy_latest_statistics SET workspace_id=999 WHERE proxy_id=11`, nil},
 	} {
 		if err := db.Exec(statement.sql, statement.args...).Error; err != nil {
@@ -126,12 +132,14 @@ func TestCheckerEvidencePruneCursorFinishesAndRevisitsPostgres(t *testing.T) {
 	if _, err := PruneObsoleteCheckerEvidencePage(canceled, first.Next, 3); err == nil {
 		t.Fatal("canceled page succeeded")
 	}
-	if err := db.Model(&w).Update("checker_http_key", "next").Error; err != nil {
+	nextID := ensureTestConfigID(t, db, w.ID, "next")
+	if err := db.Model(&w).Updates(map[string]any{"checker_http_key": "next", "checker_http_config_id": nextID}).Error; err != nil {
 		t.Fatal(err)
 	}
 	// This append sorts beyond the captured upper key. It must not postpone
 	// completion or the next visit to invalidations behind the current cursor.
-	if err := db.Exec(`INSERT INTO proxy_latest_statistics (workspace_id,config_key,proxy_id,protocol_id,statistic_id,checked_at,alive) VALUES (999,'obsolete',12,1,12,CURRENT_TIMESTAMP,TRUE)`).Error; err != nil {
+	orphanObsoleteID := ensureTestConfigID(t, db, 999, "obsolete")
+	if err := db.Exec(`INSERT INTO proxy_latest_statistics (workspace_id,config_id,proxy_id,protocol_id,statistic_id,checked_at,alive) VALUES (999,?,12,1,12,CURRENT_TIMESTAMP,TRUE)`, orphanObsoleteID).Error; err != nil {
 		t.Fatal(err)
 	}
 	cursor := first.Next
@@ -171,8 +179,9 @@ func TestCheckerEvidencePruneCursorFinishesAndRevisitsPostgres(t *testing.T) {
 
 func TestCheckerEvidencePruneWithConcurrentHistoryRetentionPostgres(t *testing.T) {
 	db := setupProxyIngestionPostgresTest(t)
-	seedEvidencePrunePointers(t, db, 48)
-	if err := db.Exec(`UPDATE proxy_latest_statistics SET config_key='obsolete' WHERE proxy_id%2=0`).Error; err != nil {
+	w := seedEvidencePrunePointers(t, db, 48)
+	obsoleteID := ensureTestConfigID(t, db, w.ID, "obsolete")
+	if err := db.Exec(`UPDATE proxy_latest_statistics SET config_id=? WHERE proxy_id%2=0`, obsoleteID).Error; err != nil {
 		t.Fatal(err)
 	}
 	errors := make(chan error, 5)

@@ -222,7 +222,7 @@ func TestCheckerSharedDefaultReversionReloadsAllOverridesPostgres(t *testing.T) 
 		if err := db.Where("workspace_id=? AND proxy_id=? AND protocol_id=4", a.ID, proxy.ID).First(&persisted).Error; err != nil {
 			t.Fatal(err)
 		}
-		if persisted.ConfigKey != current.Plan(proxy.ID).Keys[3] {
+		if persisted.ConfigID != current.Plan(proxy.ID).KeyIDs[3] || persisted.ConfigID == 0 {
 			t.Fatal("a missed shared change left an obsolete override")
 		}
 	}
@@ -385,10 +385,10 @@ func TestSmallSourceHealthAggregatesCandidatesPostgres(t *testing.T) {
 	if err := db.Exec(`INSERT INTO user_proxies (workspace_id,proxy_id,state) SELECT ?, n,'active' FROM generate_series(100,?) n`, a.ID, 99+routes).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`INSERT INTO proxy_latest_statistics (workspace_id,config_key,proxy_id,protocol_id,alive,statistic_id,checked_at) SELECT ?, w.checker_http_key,n,1,true,n,CURRENT_TIMESTAMP FROM generate_series(100,?) n CROSS JOIN workspaces w WHERE w.id = ?`, a.ID, 99+routes, a.ID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO proxy_latest_statistics (workspace_id,config_id,proxy_id,protocol_id,alive,statistic_id,checked_at) SELECT ?, w.checker_http_config_id,n,1,true,n,CURRENT_TIMESTAMP FROM generate_series(100,?) n CROSS JOIN workspaces w WHERE w.id = ?`, a.ID, 99+routes, a.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`INSERT INTO proxy_latest_statistics (workspace_id,config_key,proxy_id,protocol_id,alive,statistic_id,checked_at) SELECT id,checker_http_key,?,1,true,?,CURRENT_TIMESTAMP FROM workspaces WHERE id=?`, proxy.ID, proxy.ID, a.ID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO proxy_latest_statistics (workspace_id,config_id,proxy_id,protocol_id,alive,statistic_id,checked_at) SELECT id,checker_http_config_id,?,1,true,?,CURRENT_TIMESTAMP FROM workspaces WHERE id=?`, proxy.ID, proxy.ID, a.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	site := domain.ScrapeSite{URL: "https://example.test/small"}

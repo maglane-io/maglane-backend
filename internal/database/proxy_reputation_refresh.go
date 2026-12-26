@@ -25,6 +25,23 @@ func queueProxyReputationRefreshWithMinTimes(tx *gorm.DB, proxyIDs []uint64, min
 	proxyIDs = append([]uint64(nil), proxyIDs...)
 	sort.Slice(proxyIDs, func(i, j int) bool { return proxyIDs[i] < proxyIDs[j] })
 	now := time.Now().UTC()
+	if len(proxyIDs) >= 32 && pg.IsPostgresDialect(tx) {
+		minCreatedAt := make(pg.NullableTimestamptzArray, len(proxyIDs))
+		for i, id := range proxyIDs {
+			if ts := minCreatedByProxy[id]; !ts.IsZero() {
+				minCreatedAt[i] = &ts
+			}
+		}
+		// LEAST ignores NULLs, so an unknown time never hides a known one.
+		return tx.Exec(`
+			INSERT INTO proxy_reputation_refreshes (proxy_id, version, requested_at, lease_until, min_created_at)
+			SELECT v.proxy_id, 1, ?, ?, v.min_created_at
+			FROM unnest(?::bigint[], ?::timestamptz[]) AS v(proxy_id, min_created_at)
+			ON CONFLICT (proxy_id) DO UPDATE
+			SET version = proxy_reputation_refreshes.version + 1,
+				min_created_at = LEAST(proxy_reputation_refreshes.min_created_at, EXCLUDED.min_created_at)
+		`, now, time.Time{}, pg.Uint64Array(proxyIDs), minCreatedAt).Error
+	}
 	for start := 0; start < len(proxyIDs); start += 1000 {
 		jobs := make([]domain.ProxyReputationRefresh, 0, min(1000, len(proxyIDs)-start))
 		for _, id := range proxyIDs[start:min(start+1000, len(proxyIDs))] {

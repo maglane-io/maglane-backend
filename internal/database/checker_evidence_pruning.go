@@ -23,9 +23,9 @@ const obsoleteCheckerEvidencePredicateSQL = `
         SELECT 1 FROM workspaces w
         LEFT JOIN proxy_checker_plans cp ON cp.workspace_id = w.id AND cp.proxy_id = candidate.proxy_id AND cp.protocol_id = candidate.protocol_id
         WHERE w.id = candidate.workspace_id AND w.checker_generation > 0
-          AND candidate.config_key <> '' AND candidate.config_key = COALESCE(cp.config_key,
-            CASE candidate.protocol_id WHEN 1 THEN w.checker_http_key WHEN 2 THEN w.checker_https_key
-            WHEN 3 THEN w.checker_socks4_key WHEN 4 THEN w.checker_socks5_key ELSE '' END)
+          AND candidate.config_id <> 0 AND candidate.config_id = COALESCE(cp.config_id,
+            CASE candidate.protocol_id WHEN 1 THEN w.checker_http_config_id WHEN 2 THEN w.checker_https_config_id
+            WHEN 3 THEN w.checker_socks4_config_id WHEN 4 THEN w.checker_socks5_config_id ELSE 0 END)
           AND EXISTS (SELECT 1 FROM (
             SELECT up.workspace_id, up.proxy_id FROM user_proxies up
             WHERE (up.workspace_id, up.proxy_id) >= (candidate.workspace_id, candidate.proxy_id)
@@ -35,7 +35,7 @@ const obsoleteCheckerEvidencePredicateSQL = `
 
 type checkerEvidencePruneKey struct {
 	WorkspaceID uint
-	ConfigKey   string
+	ConfigID    int32
 	ProxyID     uint64
 	ProtocolID  int
 }
@@ -75,37 +75,37 @@ func PruneObsoleteCheckerEvidencePage(ctx context.Context, cursor *CheckerEviden
 	if limit <= 0 {
 		limit = pg.DeleteChunkSize
 	}
-	boundary := `SELECT workspace_id, config_key, proxy_id, protocol_id FROM proxy_latest_statistics
-ORDER BY workspace_id DESC, config_key DESC, proxy_id DESC, protocol_id DESC LIMIT 1`
+	boundary := `SELECT workspace_id, config_id, proxy_id, protocol_id FROM proxy_latest_statistics
+ORDER BY workspace_id DESC, config_id DESC, proxy_id DESC, protocol_id DESC LIMIT 1`
 	var args []any
 	after := ""
 	if cursor != nil {
-		boundary = `SELECT ?::bigint AS workspace_id, ?::text AS config_key, ?::bigint AS proxy_id, ?::integer AS protocol_id`
-		args = append(args, cursor.through.WorkspaceID, cursor.through.ConfigKey, cursor.through.ProxyID, cursor.through.ProtocolID)
-		after = `AND (l.workspace_id, l.config_key, l.proxy_id, l.protocol_id) > (?, ?, ?, ?)`
-		args = append(args, cursor.after.WorkspaceID, cursor.after.ConfigKey, cursor.after.ProxyID, cursor.after.ProtocolID)
+		boundary = `SELECT ?::bigint AS workspace_id, ?::integer AS config_id, ?::bigint AS proxy_id, ?::smallint AS protocol_id`
+		args = append(args, cursor.through.WorkspaceID, cursor.through.ConfigID, cursor.through.ProxyID, cursor.through.ProtocolID)
+		after = `AND (l.workspace_id, l.config_id, l.proxy_id, l.protocol_id) > (?, ?, ?, ?)`
+		args = append(args, cursor.after.WorkspaceID, cursor.after.ConfigID, cursor.after.ProxyID, cursor.after.ProtocolID)
 	}
 	args = append(args, limit, limit)
 	query := `WITH boundary AS MATERIALIZED (` + boundary + `),
 candidates AS MATERIALIZED (
-    SELECT l.workspace_id, l.config_key, l.proxy_id, l.protocol_id
+    SELECT l.workspace_id, l.config_id, l.proxy_id, l.protocol_id
     FROM proxy_latest_statistics l
-    WHERE (l.workspace_id, l.config_key, l.proxy_id, l.protocol_id) <=
-        (SELECT workspace_id, config_key, proxy_id, protocol_id FROM boundary)
+    WHERE (l.workspace_id, l.config_id, l.proxy_id, l.protocol_id) <=
+        (SELECT workspace_id, config_id, proxy_id, protocol_id FROM boundary)
     ` + after + `
-    ORDER BY l.workspace_id, l.config_key, l.proxy_id, l.protocol_id LIMIT ?
+    ORDER BY l.workspace_id, l.config_id, l.proxy_id, l.protocol_id LIMIT ?
 ), obsolete AS MATERIALIZED (
     SELECT candidate.* FROM candidates candidate WHERE ` + obsoleteCheckerEvidencePredicateSQL + `
 ), obsolete_tids AS MATERIALIZED (
     SELECT pointer.ctid AS pointer_tid FROM obsolete candidate
     JOIN LATERAL (
-        SELECT l.ctid, l.workspace_id, l.config_key, l.proxy_id, l.protocol_id
+        SELECT l.ctid, l.workspace_id, l.config_id, l.proxy_id, l.protocol_id
         FROM proxy_latest_statistics l
-        WHERE (l.workspace_id, l.config_key, l.proxy_id, l.protocol_id) >=
-            (candidate.workspace_id, candidate.config_key, candidate.proxy_id, candidate.protocol_id)
-        ORDER BY l.workspace_id, l.config_key, l.proxy_id, l.protocol_id LIMIT 1 OFFSET 0
-    ) pointer ON (pointer.workspace_id, pointer.config_key, pointer.proxy_id, pointer.protocol_id) =
-        (candidate.workspace_id, candidate.config_key, candidate.proxy_id, candidate.protocol_id)
+        WHERE (l.workspace_id, l.config_id, l.proxy_id, l.protocol_id) >=
+            (candidate.workspace_id, candidate.config_id, candidate.proxy_id, candidate.protocol_id)
+        ORDER BY l.workspace_id, l.config_id, l.proxy_id, l.protocol_id LIMIT 1 OFFSET 0
+    ) pointer ON (pointer.workspace_id, pointer.config_id, pointer.proxy_id, pointer.protocol_id) =
+        (candidate.workspace_id, candidate.config_id, candidate.proxy_id, candidate.protocol_id)
 ), removed AS (
     DELETE FROM proxy_latest_statistics target
     WHERE target.ctid = ANY (ARRAY(SELECT pointer_tid FROM obsolete_tids)) RETURNING 1
@@ -113,25 +113,25 @@ candidates AS MATERIALIZED (
 SELECT (SELECT COUNT(*) FROM candidates) AS scanned,
        (SELECT COUNT(*) FROM removed) AS deleted,
        (SELECT COUNT(*) FROM candidates) < ? OR
-           (tail.workspace_id, tail.config_key, tail.proxy_id, tail.protocol_id) >=
-           (boundary.workspace_id, boundary.config_key, boundary.proxy_id, boundary.protocol_id) AS complete,
-       COALESCE(tail.workspace_id, 0) AS workspace_id, COALESCE(tail.config_key, '') AS config_key,
+           (tail.workspace_id, tail.config_id, tail.proxy_id, tail.protocol_id) >=
+           (boundary.workspace_id, boundary.config_id, boundary.proxy_id, boundary.protocol_id) AS complete,
+       COALESCE(tail.workspace_id, 0) AS workspace_id, COALESCE(tail.config_id, 0) AS config_id,
        COALESCE(tail.proxy_id, 0) AS proxy_id, COALESCE(tail.protocol_id, 0) AS protocol_id,
-       boundary.workspace_id AS through_workspace_id, boundary.config_key AS through_config_key,
+       boundary.workspace_id AS through_workspace_id, boundary.config_id AS through_config_id,
        boundary.proxy_id AS through_proxy_id, boundary.protocol_id AS through_protocol_id
 FROM boundary LEFT JOIN LATERAL (
-    SELECT workspace_id, config_key, proxy_id, protocol_id FROM candidates
-    ORDER BY workspace_id DESC, config_key DESC, proxy_id DESC, protocol_id DESC LIMIT 1
+    SELECT workspace_id, config_id, proxy_id, protocol_id FROM candidates
+    ORDER BY workspace_id DESC, config_id DESC, proxy_id DESC, protocol_id DESC LIMIT 1
 ) tail ON TRUE`
 	var row struct {
 		Scanned, Deleted   int64
 		Complete           bool
 		WorkspaceID        uint
-		ConfigKey          string
+		ConfigID           int32
 		ProxyID            uint64
 		ProtocolID         int
 		ThroughWorkspaceID uint
-		ThroughConfigKey   string
+		ThroughConfigID    int32
 		ThroughProxyID     uint64
 		ThroughProtocolID  int
 	}
@@ -140,8 +140,8 @@ FROM boundary LEFT JOIN LATERAL (
 	}
 	page := CheckerEvidencePrunePage{Scanned: row.Scanned, Deleted: row.Deleted}
 	if row.Scanned > 0 && !row.Complete {
-		page.Next = &CheckerEvidencePruneCursor{after: checkerEvidencePruneKey{row.WorkspaceID, row.ConfigKey, row.ProxyID, row.ProtocolID},
-			through: checkerEvidencePruneKey{row.ThroughWorkspaceID, row.ThroughConfigKey, row.ThroughProxyID, row.ThroughProtocolID}}
+		page.Next = &CheckerEvidencePruneCursor{after: checkerEvidencePruneKey{row.WorkspaceID, row.ConfigID, row.ProxyID, row.ProtocolID},
+			through: checkerEvidencePruneKey{row.ThroughWorkspaceID, row.ThroughConfigID, row.ThroughProxyID, row.ThroughProtocolID}}
 	}
 	return page, nil
 }

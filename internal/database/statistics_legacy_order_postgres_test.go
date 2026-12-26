@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"maglane/internal/domain"
+	"maglane/internal/evidence"
 	"maglane/internal/platform/pg"
 
 	"gorm.io/gorm"
@@ -230,6 +231,11 @@ func TestStatisticsReorderingKeepsStatementCountsPostgres(t *testing.T) {
 					CreatedAt: time.Now().UTC(), WorkspaceIDs: []uint{a.ID}, EventStream: "checks", EventID: "1-0"}}
 				if mode != "legacy" {
 					stats[0].CheckEvidence = []domain.WorkspaceCheckEvidence{{WorkspaceID: a.ID, ConfigKey: "current", Alive: true}}
+					// Pre-seed and warm the config-ID mapping so both orderings measure
+					// steady-state statement counts rather than first-seen config creation.
+					cfgID := ensureTestConfigID(t, db, a.ID, "current")
+					sqlDB, _ := db.DB()
+					storeCachedCheckerConfigIDs(sqlDB, map[evidence.CheckerConfigKey]int32{{WorkspaceID: a.ID, ConfigKey: "current"}: cfgID})
 				}
 				if mode == "mixed" {
 					legacy := stats[0]

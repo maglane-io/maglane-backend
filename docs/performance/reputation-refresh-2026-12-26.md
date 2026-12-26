@@ -31,7 +31,7 @@ removed in favor of an incremental per-route rolling window.
   - **Steady-state (warm) refreshes**: `loadWarmReputationDeltaPostgres` scans
     only newly arrived checks `(ps.created_at, ps.id) > (since_at, since_id)`
     using `proxy_statistics`' existing `idx_proxy_statistics_proxy_created_id`
-    (`(proxy_id, created_at DESC, id DESC)`) with plan-time partition pruning
+    (`(proxy_id, created_at DESC)`) with plan-time partition pruning
     (`ps.created_at >= batchMinSinceAt`), folds them into the stored 20-sample
     window, and advances the watermark monotonically after `proxy_reputations`
     commits.

@@ -15,11 +15,19 @@ func buildProxyListFilterQuery(workspaceID uint, filters dto.ProxyListFilters) *
 		return nil
 	}
 
-	selectedProtocols := normalizeProtocolFilters(filters.Protocols)
-
 	query := pg.DB.Table("user_proxy_filter_indexes ufi").
 		Select("ufi.proxy_id").
 		Where("ufi.workspace_id = ?", workspaceID)
+
+	query = applyProxyListFilterPredicates(query, filters)
+	if len(filters.ReputationLabels) > 0 {
+		return query.Group("ufi.proxy_id")
+	}
+	return query
+}
+
+func applyProxyListFilterPredicates(query *gorm.DB, filters dto.ProxyListFilters) *gorm.DB {
+	selectedProtocols := normalizeProtocolFilters(filters.Protocols)
 
 	if filters.Status == "alive" || filters.Status == "dead" || hasProxyHealthFilters(filters) || len(selectedProtocols) > 0 || len(filters.AnonymityLevels) > 0 || filters.MaxTimeout > 0 || filters.MaxRetries > 0 {
 		query = query.Where("EXISTS (SELECT 1 FROM workspaces w WHERE w.id = ufi.workspace_id AND NOT w.checker_dirty)")
@@ -38,11 +46,11 @@ func buildProxyListFilterQuery(workspaceID uint, filters dto.ProxyListFilters) *
 	}
 
 	if len(filters.Countries) > 0 {
-		query = query.Where("ufi.country_key IN ?", filters.Countries)
+		query = query.Where("LOWER(ufi.country) IN ?", filters.Countries)
 	}
 
 	if len(filters.Types) > 0 {
-		query = query.Where("ufi.type_key IN ?", filters.Types)
+		query = query.Where("LOWER(ufi.estimated_type) IN ?", filters.Types)
 	}
 
 	if hasProxyHealthFilters(filters) {
@@ -68,7 +76,7 @@ func buildProxyListFilterQuery(workspaceID uint, filters dto.ProxyListFilters) *
 	}
 
 	if len(filters.AnonymityLevels) > 0 {
-		query = query.Where("ufi.anonymity_key IN ?", filters.AnonymityLevels)
+		query = query.Where("LOWER(ufi.anonymity_level) IN ?", filters.AnonymityLevels)
 	}
 
 	if filters.MaxTimeout > 0 {
@@ -105,7 +113,7 @@ func buildProxyListFilterQuery(workspaceID uint, filters dto.ProxyListFilters) *
 		)
 	}
 
-	return query.Group("ufi.proxy_id")
+	return query
 }
 
 func normalizeProtocolFilters(protocols []string) []string {

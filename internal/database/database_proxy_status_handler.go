@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"maglane/internal/domain"
+	"maglane/internal/evidence"
+	"maglane/internal/platform/pg"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -13,7 +15,7 @@ import (
 
 type proxyProtocolKey struct {
 	WorkspaceID uint
-	ConfigKey   string
+	ConfigID    int32
 	ProxyID     uint64
 	ProtocolID  int
 }
@@ -23,7 +25,11 @@ func updateProxyStatusCaches(tx *gorm.DB, stats []domain.ProxyStatistic) error {
 		return fmt.Errorf("proxy status: database connection was not initialised")
 	}
 
-	latestEntries, proxyIDs := latestProxyStatusEntries(stats)
+	configIDs, err := resolveStatEvidenceConfigIDs(tx, stats)
+	if err != nil {
+		return err
+	}
+	latestEntries, proxyIDs := latestProxyStatusEntries(stats, configIDs)
 	if len(latestEntries) == 0 {
 		return nil
 	}
@@ -39,7 +45,19 @@ func updateProxyStatusCaches(tx *gorm.DB, stats []domain.ProxyStatistic) error {
 	return upsertProxyOverallStatuses(tx, proxyIDs)
 }
 
-func latestProxyStatusEntries(stats []domain.ProxyStatistic) ([]domain.ProxyLatestStatistic, []uint64) {
+func resolveStatEvidenceConfigIDs(tx *gorm.DB, stats []domain.ProxyStatistic) (map[evidence.CheckerConfigKey]int32, error) {
+	var keys []evidence.CheckerConfigKey
+	for i := range stats {
+		for _, ev := range stats[i].CheckEvidence {
+			if ev.WorkspaceID != 0 && ev.ConfigKey != "" {
+				keys = append(keys, evidence.CheckerConfigKey{WorkspaceID: ev.WorkspaceID, ConfigKey: ev.ConfigKey})
+			}
+		}
+	}
+	return evidence.EnsureCheckerConfigIDs(tx, keys)
+}
+
+func latestProxyStatusEntries(stats []domain.ProxyStatistic, configIDs map[evidence.CheckerConfigKey]int32) ([]domain.ProxyLatestStatistic, []uint64) {
 	if len(stats) == 0 {
 		return nil, nil
 	}
@@ -81,13 +99,17 @@ func latestProxyStatusEntries(stats []domain.ProxyStatistic) ([]domain.ProxyLate
 			}
 			proxyIDSet[stat.ProxyID] = struct{}{}
 		}
-		for _, evidence := range stat.CheckEvidence {
-			if evidence.WorkspaceID == 0 || evidence.ConfigKey == "" {
+		for _, ev := range stat.CheckEvidence {
+			if ev.WorkspaceID == 0 || ev.ConfigKey == "" {
 				continue
 			}
-			scopedKey := proxyProtocolKey{ProxyID: stat.ProxyID, ProtocolID: stat.ProtocolID, WorkspaceID: evidence.WorkspaceID, ConfigKey: evidence.ConfigKey}
+			cfgID := configIDs[evidence.CheckerConfigKey{WorkspaceID: ev.WorkspaceID, ConfigKey: ev.ConfigKey}]
+			if cfgID <= 0 {
+				continue
+			}
+			scopedKey := proxyProtocolKey{ProxyID: stat.ProxyID, ProtocolID: stat.ProtocolID, WorkspaceID: ev.WorkspaceID, ConfigID: cfgID}
 			scoped := entry
-			scoped.WorkspaceID, scoped.ConfigKey, scoped.Alive = evidence.WorkspaceID, evidence.ConfigKey, evidence.Alive
+			scoped.WorkspaceID, scoped.ConfigID, scoped.ConfigKey, scoped.Alive = ev.WorkspaceID, cfgID, ev.ConfigKey, ev.Alive
 			if existing, ok := latest[scopedKey]; !ok || isNewerLatestStat(scoped, existing) {
 				latest[scopedKey] = scoped
 			}
@@ -109,8 +131,8 @@ func latestProxyStatusEntries(stats []domain.ProxyStatistic) ([]domain.ProxyLate
 		if a.WorkspaceID != b.WorkspaceID {
 			return a.WorkspaceID < b.WorkspaceID
 		}
-		if a.ConfigKey != b.ConfigKey {
-			return a.ConfigKey < b.ConfigKey
+		if a.ConfigID != b.ConfigID {
+			return a.ConfigID < b.ConfigID
 		}
 		if a.ProxyID != b.ProxyID {
 			return a.ProxyID < b.ProxyID
@@ -142,10 +164,91 @@ func upsertProxyLatestStatistics(tx *gorm.DB, entries []domain.ProxyLatestStatis
 		return nil
 	}
 
+	if len(entries) >= 32 && pg.IsPostgresDialect(tx) {
+		n := len(entries)
+		workspaceIDs := make([]uint64, n)
+		configIDs := make([]int32, n)
+		judgeIDs := make([]int32, n)
+		proxyIDs := make([]uint64, n)
+		statisticIDs := make([]uint64, n)
+		checkedAt := make([]time.Time, n)
+		responseTimes := make([]int32, n)
+		protocolIDs := make([]int16, n)
+		levelIDs := make([]*int16, n)
+		attempts := make([]int16, n)
+		alives := make([]bool, n)
+		transports := make([]string, n)
+
+		for i := range entries {
+			e := &entries[i]
+			workspaceIDs[i] = uint64(e.WorkspaceID)
+			configIDs[i] = e.ConfigID
+			judgeIDs[i] = int32(e.JudgeID)
+			proxyIDs[i] = e.ProxyID
+			statisticIDs[i] = e.StatisticID
+			checkedAt[i] = e.CheckedAt
+			responseTimes[i] = int32(e.ResponseTime)
+			protocolIDs[i] = int16(e.ProtocolID)
+			if e.LevelID != nil {
+				v := int16(*e.LevelID)
+				levelIDs[i] = &v
+			}
+			attempts[i] = int16(e.Attempt)
+			alives[i] = e.Alive
+			transports[i] = e.TransportProtocol
+		}
+
+		return tx.Exec(`
+			INSERT INTO proxy_latest_statistics (
+				workspace_id, config_id, judge_id, proxy_id, statistic_id,
+				checked_at, response_time, protocol_id, level_id, attempt,
+				alive, transport_protocol
+			)
+			SELECT
+				v.workspace_id, v.config_id, v.judge_id, v.proxy_id, v.statistic_id,
+				v.checked_at, v.response_time, v.protocol_id, v.level_id, v.attempt,
+				v.alive, v.transport_protocol
+			FROM unnest(
+				?::bigint[], ?::integer[], ?::integer[], ?::bigint[], ?::bigint[],
+				?::timestamptz[], ?::integer[], ?::smallint[], ?::smallint[], ?::smallint[],
+				?::boolean[], ?::varchar[]
+			) AS v(
+				workspace_id, config_id, judge_id, proxy_id, statistic_id,
+				checked_at, response_time, protocol_id, level_id, attempt,
+				alive, transport_protocol
+			)
+			ON CONFLICT (workspace_id, config_id, proxy_id, protocol_id) DO UPDATE SET
+				transport_protocol = excluded.transport_protocol,
+				alive = excluded.alive,
+				statistic_id = excluded.statistic_id,
+				response_time = excluded.response_time,
+				attempt = excluded.attempt,
+				level_id = excluded.level_id,
+				judge_id = excluded.judge_id,
+				checked_at = excluded.checked_at
+			WHERE excluded.checked_at > proxy_latest_statistics.checked_at
+			   OR (excluded.checked_at = proxy_latest_statistics.checked_at
+			       AND excluded.statistic_id > proxy_latest_statistics.statistic_id)
+		`,
+			pg.Uint64Array(workspaceIDs),
+			pg.Int32Array(configIDs),
+			pg.Int32Array(judgeIDs),
+			pg.Uint64Array(proxyIDs),
+			pg.Uint64Array(statisticIDs),
+			pg.TimestamptzArray(checkedAt),
+			pg.Int32Array(responseTimes),
+			pg.Int16Array(protocolIDs),
+			pg.NullableInt16Array(levelIDs),
+			pg.Int16Array(attempts),
+			pg.BoolArray(alives),
+			pg.TextArray(transports),
+		).Error
+	}
+
 	return tx.Clauses(clause.OnConflict{
 		Columns: []clause.Column{
 			{Name: "workspace_id"},
-			{Name: "config_key"},
+			{Name: "config_id"},
 			{Name: "proxy_id"},
 			{Name: "protocol_id"},
 		},
@@ -158,7 +261,6 @@ func upsertProxyLatestStatistics(tx *gorm.DB, entries []domain.ProxyLatestStatis
 			"level_id":           gorm.Expr("excluded.level_id"),
 			"judge_id":           gorm.Expr("excluded.judge_id"),
 			"checked_at":         gorm.Expr("excluded.checked_at"),
-			"updated_at":         gorm.Expr("CURRENT_TIMESTAMP"),
 		}),
 		Where: clause.Where{Exprs: []clause.Expression{
 			clause.Expr{

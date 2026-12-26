@@ -320,7 +320,7 @@ func CompleteIPGeolocationLookup(ctx context.Context, ip string, cfg config.IPGe
 			updates = map[string]any{
 				"city": response.Result.Location.City, "region": response.Result.Location.Region,
 				"isp":     cmp.Or(response.Result.Company.Name, response.Result.ASN.Organization),
-				"country": country, "estimated_type": response.Result.EstimatedType(), "payload": string(payload),
+				"country": country, "estimated_type": response.Result.EstimatedType(), "payload": domain.CompressJSONText(string(payload)),
 				"security_included": cfg.IncludeSecurity, "checked_at": now, "expires_at": expires,
 				"next_lookup_at": expires, "policy": IPGeolocationPolicy(cfg), "apply_pending": true, "apply_cursor": 0,
 			}

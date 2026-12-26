@@ -145,7 +145,7 @@ func migrateProxyStatisticsToPartitioned(db *gorm.DB, now time.Time) error {
 	createStmt := `
 CREATE TABLE ` + pg.QuoteIdentifier(stagingTable) + ` (
 	LIKE proxy_statistics INCLUDING DEFAULTS INCLUDING GENERATED INCLUDING STORAGE INCLUDING COMMENTS,
-	PRIMARY KEY (id, created_at)
+	PRIMARY KEY (created_at, id)
 ) PARTITION BY RANGE (created_at)
 `
 	if err := tx.Exec(createStmt).Error; err != nil {
@@ -471,7 +471,7 @@ func PartitionHasLatestStatisticReferences(db *gorm.DB, partition string) (bool,
 SELECT EXISTS (
 	SELECT 1
 	FROM proxy_latest_statistics pls
-	JOIN %s part ON part.id = pls.statistic_id
+	JOIN %s part ON part.created_at = pls.checked_at AND part.id = pls.statistic_id
 	LIMIT 1
 )`, pg.QuoteIdentifier(partition))
 

@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 	"maglane/internal/api/dto"
 	"maglane/internal/domain"
+	"maglane/internal/evidence"
 	testdb "maglane/internal/testkit/db"
 )
 
@@ -23,11 +24,39 @@ func alertMust(t *testing.T, err error) {
 func alertFloat(value float64) *float64 { return &value }
 func alertString(value string) *string  { return &value }
 
+func ensureTestConfigID(t *testing.T, db *gorm.DB, workspaceID uint, key string) int32 {
+	t.Helper()
+	if workspaceID == 0 || key == "" {
+		return 0
+	}
+	ids, err := evidence.EnsureCheckerConfigIDs(db, []evidence.CheckerConfigKey{{WorkspaceID: workspaceID, ConfigKey: key}})
+	alertMust(t, err)
+	return ids[evidence.CheckerConfigKey{WorkspaceID: workspaceID, ConfigKey: key}]
+}
+
+func ensureTestWorkspaceConfigIDs(t *testing.T, db *gorm.DB, ws *domain.Workspace) {
+	t.Helper()
+	ws.CheckerHTTPConfigID = ensureTestConfigID(t, db, ws.ID, ws.CheckerHTTPKey)
+	ws.CheckerHTTPSConfigID = ensureTestConfigID(t, db, ws.ID, ws.CheckerHTTPSKey)
+	ws.CheckerSOCKS4ConfigID = ensureTestConfigID(t, db, ws.ID, ws.CheckerSOCKS4Key)
+	ws.CheckerSOCKS5ConfigID = ensureTestConfigID(t, db, ws.ID, ws.CheckerSOCKS5Key)
+	if ws.CheckerHTTPConfigID == 0 && ws.CheckerHTTPSConfigID == 0 && ws.CheckerSOCKS4ConfigID == 0 && ws.CheckerSOCKS5ConfigID == 0 {
+		return
+	}
+	alertMust(t, db.Model(&domain.Workspace{}).Where("id = ?", ws.ID).Updates(map[string]any{
+		"checker_http_config_id":   ws.CheckerHTTPConfigID,
+		"checker_https_config_id":  ws.CheckerHTTPSConfigID,
+		"checker_socks4_config_id": ws.CheckerSOCKS4ConfigID,
+		"checker_socks5_config_id": ws.CheckerSOCKS5ConfigID,
+	}).Error)
+}
+
 func setupAlertsTest(t *testing.T) (*gorm.DB, domain.Workspace, domain.AlertRule, time.Time) {
 	t.Helper()
 	db := setupAlertsSQLite(t)
 	workspace := domain.Workspace{Name: "Production", CheckerGeneration: 1, CheckerHTTPKey: "current-http", CheckerHTTPSKey: "current-https"}
 	alertMust(t, db.Create(&workspace).Error)
+	ensureTestWorkspaceConfigIDs(t, db, &workspace)
 	destination, err := SaveAlertDestination(context.Background(), workspace.ID, 0, dto.AlertDestinationWrite{Name: "Operations", Kind: "email", Enabled: true, Target: alertString("ops@example.com")})
 	alertMust(t, err)
 	rule, err := SaveAlertRule(context.Background(), workspace.ID, 0, dto.AlertRuleWrite{Name: "Check failures", Metric: domain.AlertMetricSuccessRate, Threshold: alertFloat(80), Enabled: true, DestinationIDs: []uint64{destination.ID}})

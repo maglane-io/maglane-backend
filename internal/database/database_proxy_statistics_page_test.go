@@ -68,9 +68,7 @@ func assertProxyStatisticsPage(t *testing.T, db *gorm.DB) {
 		row := domain.ProxyStatistic{ProxyID: proxy.ID, ProtocolID: s.protocolID, TransportProtocol: s.transport, Alive: s.alive,
 			ResponseTime: s.ms, Attempt: s.attempt, LevelID: level(s.level), JudgeID: s.judgeID, CheckEvidence: s.evidence,
 			CreatedAt: now.Add(-time.Duration(s.minutesAgo) * time.Minute)}
-		if err := db.Create(&row).Error; err != nil {
-			t.Fatal(err)
-		}
+		createTestProxyStatistics(t, db, []domain.ProxyStatistic{row})
 	}
 
 	get := func(q dto.ProxyStatisticsQuery) dto.ProxyStatisticsPage {

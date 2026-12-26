@@ -61,6 +61,9 @@ func TestDashboardWholeInventoryOwnershipPlanPostgres(t *testing.T) {
 	if err := db.Create(&workspaces).Error; err != nil {
 		t.Fatal(err)
 	}
+	for i := range workspaces {
+		ensureDashboardWorkspaceConfigIDs(t, db, &workspaces[i])
+	}
 	for _, workspace := range workspaces {
 		if err := db.Create(&domain.WorkspaceJudge{WorkspaceID: workspace.ID, JudgeID: 1}).Error; err != nil {
 			t.Fatal(err)
@@ -69,8 +72,8 @@ func TestDashboardWholeInventoryOwnershipPlanPostgres(t *testing.T) {
 	for _, query := range []string{
 		`INSERT INTO proxies (id,host,port,country,estimated_type) SELECT n,'198.51.100.1',8080,'DE','residential' FROM generate_series(1,10000) n`,
 		`INSERT INTO user_proxies (workspace_id,proxy_id,state) SELECT w.id,n,'active' FROM workspaces w CROSS JOIN generate_series(1,10000) n`,
-		`INSERT INTO proxy_latest_statistics (workspace_id,config_key,proxy_id,protocol_id,statistic_id,checked_at,alive,response_time,judge_id,level_id)
-SELECT w.id,w.checker_http_key,n,1,n,'2026-10-22 12:00:00+00',true,100,1,1 FROM workspaces w CROSS JOIN generate_series(1,10000) n`,
+		`INSERT INTO proxy_latest_statistics (workspace_id,config_id,proxy_id,protocol_id,statistic_id,checked_at,alive,response_time,judge_id,level_id)
+SELECT w.id,w.checker_http_config_id,n,1,n,'2026-10-22 12:00:00+00',true,100,1,1 FROM workspaces w CROSS JOIN generate_series(1,10000) n`,
 		`ANALYZE workspaces`, `ANALYZE user_proxies`, `ANALYZE proxy_latest_statistics`, `ANALYZE proxy_checker_plans`,
 	} {
 		if err := db.Exec(query).Error; err != nil {

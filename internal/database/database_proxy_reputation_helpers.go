@@ -2,7 +2,6 @@ package database
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"time"
 
@@ -129,8 +128,8 @@ func decodeReputationSignals(payload []byte) map[string]any {
 		return nil
 	}
 
-	var decoded map[string]any
-	if err := json.Unmarshal(payload, &decoded); err != nil {
+	decoded, err := domain.DecodeReputationSignals(payload)
+	if err != nil {
 		log.Error("failed to decode reputation signals", "error", err)
 		return nil
 	}
@@ -214,9 +213,9 @@ func applyListReputationFilters(query *gorm.DB, labels []string, protocols []str
 	if includeUnknown {
 		query = query.Joins("LEFT JOIN proxy_reputations pr ON pr.proxy_id = ufi.proxy_id AND LOWER(pr.kind) IN ?", targetKinds)
 		if len(keys) > 0 {
-			query = query.Where(labelExpr+" IN ? OR pr.id IS NULL OR "+labelExpr+" = 'unknown'", keys)
+			query = query.Where(labelExpr+" IN ? OR pr.proxy_id IS NULL OR "+labelExpr+" = 'unknown'", keys)
 		} else {
-			query = query.Where("pr.id IS NULL OR " + labelExpr + " = 'unknown'")
+			query = query.Where("pr.proxy_id IS NULL OR " + labelExpr + " = 'unknown'")
 		}
 	} else {
 		query = query.Joins("JOIN proxy_reputations pr ON pr.proxy_id = ufi.proxy_id AND LOWER(pr.kind) IN ?", targetKinds)

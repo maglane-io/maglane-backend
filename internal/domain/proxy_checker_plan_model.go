@@ -5,7 +5,8 @@ package domain
 type ProxyCheckerPlan struct {
 	WorkspaceID uint   `gorm:"primaryKey"`
 	ProxyID     uint64 `gorm:"primaryKey"`
-	ProtocolID  int    `gorm:"primaryKey"`
-	ConfigKey   string `gorm:"not null;size:64"`
+	ProtocolID  int    `gorm:"primaryKey;type:smallint"`
+	ConfigID    int32  `gorm:"type:integer;not null;default:0"`
 	Transport   string `gorm:"not null;size:8"`
+	ConfigKey   string `gorm:"-"`
 }

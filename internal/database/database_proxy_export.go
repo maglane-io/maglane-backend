@@ -196,7 +196,7 @@ func loadExportProxyBatch(tx *gorm.DB, workspaceID uint, ids []uint64) ([]domain
 				"ps.response_time AS response_time, ps.protocol_id AS protocol_id, "+
 				"COALESCE(proto.name, '') AS protocol_name, ps.created_at AS created_at",
 		).
-		Joins("JOIN proxy_statistics ps ON ps.id = pls.statistic_id").
+		Joins("JOIN proxy_statistics ps ON ps.created_at = pls.checked_at AND ps.id = pls.statistic_id").
 		Joins("LEFT JOIN protocols proto ON proto.id = ps.protocol_id").
 		Where("pls.proxy_id IN ?", ids).
 		Scan(&statRows).Error; err != nil {

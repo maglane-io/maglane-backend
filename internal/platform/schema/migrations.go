@@ -44,6 +44,8 @@ func DefaultMigrations() []any {
 		domain.ProxyReputationWindow{},
 		domain.ProxyTag{},
 		domain.ProxyTagAssignment{},
+		domain.CheckerConfig{},
+		domain.ProxyResponseBody{},
 		domain.ProxyCheckerPlan{},
 		domain.CheckerProxyChange{},
 		domain.UserProxyFilterIndex{},
@@ -309,8 +311,11 @@ func EnsureProxyStatisticsRetentionSchema(db *gorm.DB) error {
 		return fmt.Errorf("proxy statistics partition schema: %w", err)
 	}
 
-	stmts := []string{
-		`CREATE INDEX IF NOT EXISTS idx_proxy_statistics_created_at_id ON proxy_statistics (created_at, id)`,
+	stmts := make([]string, 0, 2)
+	if pg.IsPostgresDialect(db) {
+		stmts = append(stmts, `DROP INDEX IF EXISTS idx_proxy_statistics_created_at_id`)
+	} else {
+		stmts = append(stmts, `CREATE INDEX IF NOT EXISTS idx_proxy_statistics_created_at_id ON proxy_statistics (created_at, id)`)
 	}
 	if db.Migrator().HasTable(&domain.ProxyLatestStatistic{}) {
 		stmts = append(stmts, `CREATE INDEX IF NOT EXISTS idx_proxy_latest_statistics_statistic_id ON proxy_latest_statistics (statistic_id)`)
@@ -363,9 +368,37 @@ func EnsureProxyQueryIndexSchema(db *gorm.DB) error {
 		stmts = append(stmts, `CREATE INDEX IF NOT EXISTS idx_user_proxies_proxy_id ON user_proxies (proxy_id)`)
 	}
 	if db.Migrator().HasTable(&domain.ProxyStatistic{}) {
-		stmts = append(stmts, `CREATE INDEX IF NOT EXISTS idx_proxy_statistics_proxy_created_id ON proxy_statistics (proxy_id, created_at DESC, id DESC)`)
+		if pg.IsPostgresDialect(db) {
+			var idxCols int
+			if err := db.Raw(`
+				SELECT COALESCE(i.indnatts, 0)
+				FROM pg_index i
+				JOIN pg_class c ON c.oid = i.indexrelid
+				JOIN pg_namespace n ON n.oid = c.relnamespace
+				WHERE n.nspname = current_schema()
+				  AND i.indrelid = 'proxy_statistics'::regclass
+				  AND c.relname = 'idx_proxy_statistics_proxy_created_id'
+			`).Scan(&idxCols).Error; err != nil {
+				return fmt.Errorf("proxy query index schema: inspect proxy_statistics index: %w", err)
+			}
+			if idxCols == 3 {
+				stmts = append(stmts, `DROP INDEX IF EXISTS idx_proxy_statistics_proxy_created_id`)
+			}
+		}
+		stmts = append(stmts, `CREATE INDEX IF NOT EXISTS idx_proxy_statistics_proxy_created_id ON proxy_statistics (proxy_id, created_at DESC)`)
 	}
 	if pg.IsPostgresDialect(db) {
+		if db.Migrator().HasTable(&domain.Proxy{}) {
+			stmts = append(stmts,
+				`DROP INDEX IF EXISTS idx_proxies_ip_address`,
+				`DROP INDEX IF EXISTS idx_proxies_country_search_trgm`,
+				`DROP INDEX IF EXISTS idx_proxies_estimated_type_search_trgm`,
+				`CREATE INDEX IF NOT EXISTS idx_proxies_ip_address_gist ON proxies USING gist (ip_address inet_ops)`,
+			)
+		}
+		if db.Migrator().HasTable(&domain.UserProxyFilterIndex{}) {
+			stmts = append(stmts, `DROP INDEX IF EXISTS idx_user_proxy_filter_host_search_trgm`)
+		}
 		if db.Migrator().HasTable(&domain.ProxyReputation{}) {
 			// Proxy search reads user_proxy_filter_indexes.reputation_label;
 			// these legacy trigram indexes on low-cardinality reputation fields
@@ -381,13 +414,6 @@ func EnsureProxyQueryIndexSchema(db *gorm.DB) error {
 			if db.Migrator().HasTable(&domain.Proxy{}) {
 				stmts = append(stmts,
 					`CREATE INDEX IF NOT EXISTS idx_proxies_host_search_trgm ON proxies USING gin (LOWER(COALESCE(host, '')) gin_trgm_ops)`,
-					`CREATE INDEX IF NOT EXISTS idx_proxies_country_search_trgm ON proxies USING gin (LOWER(COALESCE(NULLIF(country, ''), 'n/a')) gin_trgm_ops)`,
-					`CREATE INDEX IF NOT EXISTS idx_proxies_estimated_type_search_trgm ON proxies USING gin (LOWER(COALESCE(NULLIF(estimated_type, ''), 'n/a')) gin_trgm_ops)`,
-				)
-			}
-			if db.Migrator().HasTable(&domain.UserProxyFilterIndex{}) {
-				stmts = append(stmts,
-					`CREATE INDEX IF NOT EXISTS idx_user_proxy_filter_host_search_trgm ON user_proxy_filter_indexes USING gin (LOWER(COALESCE(host, '')) gin_trgm_ops)`,
 				)
 			}
 		}

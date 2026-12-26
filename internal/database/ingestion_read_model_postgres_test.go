@@ -123,7 +123,7 @@ func TestIngestionQueuesExactlyItsRoutesForTheReadModelPostgres(t *testing.T) {
 	}
 	// Evidence for the other route that no ingestion announced.
 	if err := db.Create(&domain.ProxyLatestStatistic{
-		WorkspaceID: workspace.ID, ConfigKey: key, ProxyID: unchecked.ID, ProtocolID: 1,
+		WorkspaceID: workspace.ID, ConfigID: settings.Default.KeyIDs[0], ConfigKey: key, ProxyID: unchecked.ID, ProtocolID: 1,
 		Alive: true, StatisticID: 999, JudgeID: judge.ID, CheckedAt: checkedAt,
 	}).Error; err != nil {
 		t.Fatal(err)

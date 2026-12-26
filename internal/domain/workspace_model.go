@@ -69,6 +69,10 @@ type Workspace struct {
 	CheckerHTTPSKey          string               `gorm:"column:checker_https_key;size:64;not null;default:''" json:"-"`
 	CheckerSOCKS4Key         string               `gorm:"column:checker_socks4_key;size:64;not null;default:''" json:"-"`
 	CheckerSOCKS5Key         string               `gorm:"column:checker_socks5_key;size:64;not null;default:''" json:"-"`
+	CheckerHTTPConfigID      int32                `gorm:"column:checker_http_config_id;type:integer;not null;default:0" json:"-"`
+	CheckerHTTPSConfigID     int32                `gorm:"column:checker_https_config_id;type:integer;not null;default:0" json:"-"`
+	CheckerSOCKS4ConfigID    int32                `gorm:"column:checker_socks4_config_id;type:integer;not null;default:0" json:"-"`
+	CheckerSOCKS5ConfigID    int32                `gorm:"column:checker_socks5_config_id;type:integer;not null;default:0" json:"-"`
 
 	Memberships  []WorkspaceMembership `gorm:"foreignKey:WorkspaceID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE;" json:"-"`
 	Subscription WorkspaceSubscription `gorm:"foreignKey:WorkspaceID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE;" json:"-"`

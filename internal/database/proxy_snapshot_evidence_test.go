@@ -45,6 +45,7 @@ func TestSnapshotAliveCountsPreserveCurrentEvidence(t *testing.T) {
 				if err := db.Create(workspace).Error; err != nil {
 					t.Fatal(err)
 				}
+				ensureTestWorkspaceConfigIDs(t, db, workspace)
 			}
 			for id := uint64(1); id <= 18; id++ {
 				if err := db.Create(&domain.Proxy{ID: id, IP: fmt.Sprintf("192.0.2.%d", id), Port: 8080}).Error; err != nil {
@@ -77,6 +78,7 @@ func TestSnapshotAliveCountsPreserveCurrentEvidence(t *testing.T) {
 				{WorkspaceID: a.ID, ProxyID: 6, ProtocolID: 3, ConfigKey: "override-socks4", Transport: "tcp"},
 				{WorkspaceID: a.ID, ProxyID: 10, ProtocolID: 1, ConfigKey: "", Transport: "tcp"},
 			} {
+				plan.ConfigID = ensureTestConfigID(t, db, plan.WorkspaceID, plan.ConfigKey)
 				if err := db.Create(&plan).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -84,7 +86,7 @@ func TestSnapshotAliveCountsPreserveCurrentEvidence(t *testing.T) {
 			add := func(workspaceID uint, proxyID uint64, protocolID int, key, transport string, alive bool) {
 				t.Helper()
 				if err := db.Create(&domain.ProxyLatestStatistic{WorkspaceID: workspaceID, ProxyID: proxyID,
-					ProtocolID: protocolID, ConfigKey: key, TransportProtocol: transport,
+					ProtocolID: protocolID, ConfigID: ensureTestConfigID(t, db, workspaceID, key), ConfigKey: key, TransportProtocol: transport,
 					Alive: alive, StatisticID: proxyID, CheckedAt: time.Now().UTC()}).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -155,7 +157,7 @@ GROUP BY up.workspace_id`, ids, domain.ManagedProxyStateActive).Scan(&reference)
 			}
 			delete(want, a.ID)
 			assertCounts(workspaceIDs, want)
-			if err := db.Model(&a).Updates(map[string]any{"checker_dirty": false, "checker_http_key": ""}).Error; err != nil {
+			if err := db.Model(&a).Updates(map[string]any{"checker_dirty": false, "checker_http_key": "", "checker_http_config_id": 0}).Error; err != nil {
 				t.Fatal(err)
 			}
 			want[a.ID] = 4 // Route 18 retains current SOCKS5 health after HTTP is disabled.
@@ -216,6 +218,8 @@ func TestSnapshotAliveCountsScopeSharedInventoryPostgres(t *testing.T) {
 		if err := db.Create(&workspaces[i]).Error; err != nil {
 			t.Fatal(err)
 		}
+		ensureTestWorkspaceConfigIDs(t, db, &workspaces[i])
+		ensureTestConfigID(t, db, workspaces[i].ID, "obsolete")
 		workspaceIDs[i] = workspaces[i].ID
 	}
 	// Keep the large synthetic load separate from its measurements: restore and
@@ -238,10 +242,11 @@ WHERE c.conrelid IN ('user_proxies'::regclass,'proxy_latest_statistics'::regclas
 		`ANALYZE workspaces`,
 		fmt.Sprintf(`INSERT INTO user_proxies (workspace_id,proxy_id,state) SELECT w.id,n,'active' FROM workspaces w CROSS JOIN generate_series(1,%d) n`, routes),
 		`ANALYZE user_proxies`,
-		fmt.Sprintf(`INSERT INTO proxy_latest_statistics (workspace_id,config_key,transport_protocol,proxy_id,protocol_id,alive,statistic_id,response_time,checked_at)
-SELECT w.id,k.key,'quic',n,1,NOT k.current OR n%%8=0,n,37,CURRENT_TIMESTAMP
+		fmt.Sprintf(`INSERT INTO proxy_latest_statistics (workspace_id,config_id,transport_protocol,proxy_id,protocol_id,alive,statistic_id,response_time,checked_at)
+SELECT w.id,k.config_id,'quic',n,1,NOT k.current OR n%%8=0,n,37,CURRENT_TIMESTAMP
 FROM workspaces w CROSS JOIN generate_series(1,%d) n
-CROSS JOIN LATERAL (VALUES (w.checker_http_key,TRUE),('obsolete',FALSE)) k(key,current) WHERE n%%4=0`, routes),
+JOIN checker_configs cc_obs ON cc_obs.workspace_id = w.id AND cc_obs.config_key = 'obsolete'
+CROSS JOIN LATERAL (VALUES (w.checker_http_config_id,TRUE),(cc_obs.id,FALSE)) k(config_id,current) WHERE n%%4=0`, routes),
 	} {
 		if err := db.Exec(statement).Error; err != nil {
 			t.Fatal(err)

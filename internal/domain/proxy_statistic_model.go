@@ -3,28 +3,40 @@ package domain
 import "time"
 
 type ProxyStatistic struct {
-	ID                uint64                   `gorm:"primaryKey;autoIncrement;index:idx_proxy_statistics_proxy_created_id,sort:desc,priority:3"`
-	Alive             bool                     `gorm:"not null"`
-	Attempt           uint8                    `gorm:"not null"`
-	ResponseTime      uint16                   `gorm:"not null"` // Milliseconds
-	ResponseBody      string                   `gorm:"type:text"`
-	TransportProtocol string                   `gorm:"size:8;not null;default:''"`
-	CheckTimeout      uint16                   `gorm:"not null;default:0"`
-	CheckRetries      uint8                    `gorm:"not null;default:0"`
-	CheckEvidence     []WorkspaceCheckEvidence `gorm:"serializer:json;type:jsonb" json:"CheckEvidence,omitempty"`
+	// Columns are ordered by PostgreSQL alignment (8B, 4B, 2B, 1B, varlena)
+	// to avoid internal struct-like tuple padding on this high-volume table.
+	ID        uint64    `gorm:"primaryKey;autoIncrement"`
+	ProxyID   uint64    `gorm:"not null;index:idx_proxy_statistics_proxy_created_id,priority:1"`
+	CreatedAt time.Time `gorm:"autoCreateTime;index:idx_proxy_statistics_proxy_created_id,sort:desc,priority:2"`
+
+	JudgeID        uint   `gorm:"type:integer;not null"`
+	ResponseTime   uint16 `gorm:"type:integer;not null"` // Milliseconds
+	CheckTimeout   uint16 `gorm:"type:integer;not null;default:0"`
+	ResponseBodyID *int32 `gorm:"column:response_body_id;type:integer" json:"-"`
+	// EvidenceID stores the signed checker_configs.id (+alive / -dead) for
+	// single-workspace checks so they avoid PostgreSQL array header overhead.
+	// Multi-workspace checks leave EvidenceID NULL and populate EvidenceIDs.
+	EvidenceID *int32 `gorm:"column:evidence_id;type:integer" json:"-"`
+
+	ProtocolID   int   `gorm:"type:smallint"`
+	LevelID      *int  `gorm:"type:smallint"`
+	Attempt      uint8 `gorm:"type:smallint;not null"`
+	CheckRetries uint8 `gorm:"type:smallint;not null;default:0"`
+
+	Alive             bool       `gorm:"not null"`
+	TransportProtocol string     `gorm:"size:8;not null;default:''"`
+	EvidenceIDs       Int32Array `gorm:"column:evidence_ids" json:"-"`
 
 	// Relationships
-	ProtocolID int      `gorm:"index"`
-	Protocol   Protocol `gorm:"foreignKey:ProtocolID;constraint:OnUpdate:CASCADE,OnDelete:SET NULL;"`
+	Protocol Protocol       `gorm:"foreignKey:ProtocolID;constraint:OnUpdate:CASCADE,OnDelete:SET NULL;"`
+	Level    AnonymityLevel `gorm:"foreignKey:LevelID;constraint:OnUpdate:CASCADE,OnDelete:SET NULL;"`
+	Proxy    Proxy          `gorm:"foreignKey:ProxyID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE;"`
+	Judge    Judge          `gorm:"foreignKey:JudgeID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE;"`
 
-	LevelID *int           `gorm:"index"`
-	Level   AnonymityLevel `gorm:"foreignKey:LevelID;constraint:OnUpdate:CASCADE,OnDelete:SET NULL;"`
-
-	ProxyID uint64 `gorm:"not null;index;index:idx_proxy_statistics_proxy_created_id,priority:1"`
-	Proxy   Proxy  `gorm:"foreignKey:ProxyID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE;"`
-
-	JudgeID uint  `gorm:"not null;index"`
-	Judge   Judge `gorm:"foreignKey:JudgeID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE;"`
+	// ResponseBody and CheckEvidence travel through the asynchronous stream
+	// payload and are persisted via proxy_response_bodies and checker_configs.
+	ResponseBody  string                   `gorm:"-"`
+	CheckEvidence []WorkspaceCheckEvidence `gorm:"-" json:"CheckEvidence,omitempty"`
 
 	// WorkspaceIDs travels with the asynchronous statistics payload so usage
 	// can be attributed without querying ownership in the checker hot path.
@@ -33,8 +45,6 @@ type ProxyStatistic struct {
 	// Stream identity is assigned by the consumer, never by the producer.
 	EventStream string `gorm:"-" json:"-"`
 	EventID     string `gorm:"-" json:"-"`
-
-	CreatedAt time.Time `gorm:"autoCreateTime;index:idx_proxy_statistics_proxy_created_id,sort:desc,priority:2"`
 }
 
 // ProxyStatisticEvent protects committed entries above the durable replay floor.

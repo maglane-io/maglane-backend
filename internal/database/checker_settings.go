@@ -7,6 +7,7 @@ import (
 	"maglane/internal/checkerconfig"
 	"maglane/internal/config"
 	"maglane/internal/domain"
+	"maglane/internal/evidence"
 	"maglane/internal/jobs/checker/judges"
 	"maglane/internal/platform/pg"
 	"maglane/internal/readmodel"
@@ -112,7 +113,15 @@ func LoadCheckerWorkspace(ctx context.Context, workspaceID uint) (*checkerconfig
 			snapshot = checkerconfig.Merge(previous, snapshot, affected)
 		}
 		keys := snapshot.Default.Keys
-		defaultChanged := workspace.CheckerGeneration == 0 || keys != [4]string{workspace.CheckerHTTPKey, workspace.CheckerHTTPSKey, workspace.CheckerSOCKS4Key, workspace.CheckerSOCKS5Key}
+		configIDByKey, err := ensureSnapshotCheckerConfigIDs(tx, workspaceID, snapshot)
+		if err != nil {
+			return err
+		}
+		snapshot.ApplyConfigIDs(configIDByKey)
+		defaultKeyIDs := snapshot.Default.KeyIDs
+		defaultChanged := workspace.CheckerGeneration == 0 ||
+			keys != [4]string{workspace.CheckerHTTPKey, workspace.CheckerHTTPSKey, workspace.CheckerSOCKS4Key, workspace.CheckerSOCKS5Key} ||
+			defaultKeyIDs != [4]int32{workspace.CheckerHTTPConfigID, workspace.CheckerHTTPSConfigID, workspace.CheckerSOCKS4ConfigID, workspace.CheckerSOCKS5ConfigID}
 		changedIDs, err := checkerProjectionDelta(tx, workspaceID, snapshot, liveAffected, incremental)
 		if err != nil {
 			return err
@@ -133,9 +142,14 @@ func LoadCheckerWorkspace(ctx context.Context, workspaceID uint) (*checkerconfig
 		snapshot.Value.CheckerGeneration = workspace.CheckerGeneration
 		snapshot.Value.CheckerDirty = false
 		snapshot.Value.CheckerProjectedRevision = workspace.CheckerRevision
+		snapshot.Value.CheckerHTTPKey, snapshot.Value.CheckerHTTPSKey = keys[0], keys[1]
+		snapshot.Value.CheckerSOCKS4Key, snapshot.Value.CheckerSOCKS5Key = keys[2], keys[3]
+		snapshot.Value.CheckerHTTPConfigID, snapshot.Value.CheckerHTTPSConfigID = defaultKeyIDs[0], defaultKeyIDs[1]
+		snapshot.Value.CheckerSOCKS4ConfigID, snapshot.Value.CheckerSOCKS5ConfigID = defaultKeyIDs[2], defaultKeyIDs[3]
 		if err := tx.Model(&domain.Workspace{}).Where("id = ?", workspaceID).UpdateColumns(map[string]any{
 			"checker_generation": workspace.CheckerGeneration, "checker_dirty": false, "checker_projected_revision": workspace.CheckerRevision, "checker_revision": workspace.CheckerRevision, "checker_full_revision": workspace.CheckerFullRevision,
 			"checker_http_key": keys[0], "checker_https_key": keys[1], "checker_socks4_key": keys[2], "checker_socks5_key": keys[3],
+			"checker_http_config_id": defaultKeyIDs[0], "checker_https_config_id": defaultKeyIDs[1], "checker_socks4_config_id": defaultKeyIDs[2], "checker_socks5_config_id": defaultKeyIDs[3],
 		}).Error; err != nil {
 			return err
 		}
@@ -150,7 +164,7 @@ func LoadCheckerWorkspace(ctx context.Context, workspaceID uint) (*checkerconfig
 				if plan := snapshot.Proxies.Get(proxyID); plan != nil {
 					for i, key := range plan.Keys {
 						if key != keys[i] {
-							plans = append(plans, domain.ProxyCheckerPlan{WorkspaceID: workspaceID, ProxyID: proxyID, ProtocolID: i + 1, ConfigKey: key, Transport: plan.Settings[i].Transport})
+							plans = append(plans, domain.ProxyCheckerPlan{WorkspaceID: workspaceID, ProxyID: proxyID, ProtocolID: i + 1, ConfigID: plan.KeyIDs[i], ConfigKey: key, Transport: plan.Settings[i].Transport})
 						}
 					}
 				}
@@ -258,7 +272,7 @@ func checkerProjectionDelta(tx *gorm.DB, workspaceID uint, snapshot *checkerconf
 	}
 	changed := make(map[uint64]bool)
 	load := func(ids []uint64) error {
-		query := tx.Model(&domain.ProxyCheckerPlan{}).Select("proxy_id,protocol_id,config_key,transport").Where("workspace_id = ?", workspaceID)
+		query := tx.Model(&domain.ProxyCheckerPlan{}).Select("proxy_id,protocol_id,config_id,transport").Where("workspace_id = ?", workspaceID)
 		if incremental {
 			if isPostgres {
 				query = query.Where("proxy_id = ANY(CAST(? AS bigint[]))", pg.Uint64ArrayLiteral(ids))
@@ -274,8 +288,9 @@ func checkerProjectionDelta(tx *gorm.DB, workspaceID uint, snapshot *checkerconf
 		for rows.Next() {
 			var id uint64
 			var protocol int
-			var key, transport string
-			if err := rows.Scan(&id, &protocol, &key, &transport); err != nil {
+			var configID int32
+			var transport string
+			if err := rows.Scan(&id, &protocol, &configID, &transport); err != nil {
 				return err
 			}
 			if protocol < 1 || protocol > 4 {
@@ -284,7 +299,7 @@ func checkerProjectionDelta(tx *gorm.DB, workspaceID uint, snapshot *checkerconf
 			}
 			plan := snapshot.Plan(id)
 			index := protocol - 1
-			if plan.Keys[index] == snapshot.Default.Keys[index] || plan.Keys[index] != key || plan.Settings[index].Transport != transport {
+			if plan.KeyIDs[index] == snapshot.Default.KeyIDs[index] || plan.KeyIDs[index] != configID || plan.Settings[index].Transport != transport {
 				changed[id] = true
 			}
 			remaining[id] &^= 1 << index
@@ -316,13 +331,44 @@ func checkerProjectionDelta(tx *gorm.DB, workspaceID uint, snapshot *checkerconf
 	return ids, nil
 }
 
+func ensureSnapshotCheckerConfigIDs(tx *gorm.DB, workspaceID uint, snapshot *checkerconfig.Workspace) (map[string]int32, error) {
+	seen := make(map[string]struct{})
+	keys := make([]evidence.CheckerConfigKey, 0, 8)
+	addPlan := func(plan *checkerconfig.Plan) {
+		if plan == nil {
+			return
+		}
+		for _, key := range plan.Keys {
+			if key == "" {
+				continue
+			}
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			keys = append(keys, evidence.CheckerConfigKey{WorkspaceID: workspaceID, ConfigKey: key})
+		}
+	}
+	addPlan(snapshot.Default)
+	if snapshot.Proxies != nil {
+		snapshot.Proxies.Range(func(_ uint64, plan *checkerconfig.Plan) { addPlan(plan) })
+	}
+	resolved, err := evidence.EnsureCheckerConfigIDs(tx, keys)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]int32, len(resolved))
+	for k, id := range resolved {
+		out[k.ConfigKey] = id
+	}
+	return out, nil
+}
+
 // Legacy history has no attribution. Keep it visible without treating it as
 // current evidence once a workspace has compiled settings.
 func filterWorkspaceStatisticEvidence(query *gorm.DB, workspaceID uint) *gorm.DB {
-	if query.Dialector.Name() == "sqlite" {
-		return query.Where("COALESCE(json_array_length(proxy_statistics.check_evidence), 0) = 0 OR EXISTS (SELECT 1 FROM json_each(proxy_statistics.check_evidence) e WHERE json_extract(e.value, '$.workspace_id') = ?)", workspaceID)
-	}
-	return query.Where("COALESCE(jsonb_array_length(proxy_statistics.check_evidence), 0) = 0 OR proxy_statistics.check_evidence @> jsonb_build_array(jsonb_build_object('workspace_id', CAST(? AS bigint)))", workspaceID)
+	expr, args := evidence.WorkspaceStatisticEvidenceFilterSQL(query.Dialector.Name() == "sqlite", "proxy_statistics", workspaceID)
+	return query.Where(expr, args...)
 }
 
 // Removing obsolete latest pointers lets the existing retention job expire
@@ -335,8 +381,8 @@ func PruneObsoleteCheckerEvidence(ctx context.Context, limit int) (int64, error)
 	if limit <= 0 {
 		limit = pg.DeleteChunkSize
 	}
-	result := pg.DB.WithContext(ctx).Exec(`DELETE FROM proxy_latest_statistics WHERE (workspace_id, config_key, proxy_id, protocol_id) IN (
-SELECT candidate.workspace_id, candidate.config_key, candidate.proxy_id, candidate.protocol_id
+	result := pg.DB.WithContext(ctx).Exec(`DELETE FROM proxy_latest_statistics WHERE (workspace_id, config_id, proxy_id, protocol_id) IN (
+SELECT candidate.workspace_id, candidate.config_id, candidate.proxy_id, candidate.protocol_id
 FROM proxy_latest_statistics candidate WHERE `+obsoleteCheckerEvidencePredicateSQL+` LIMIT ?)`, limit)
 	return result.RowsAffected, result.Error
 }

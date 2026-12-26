@@ -104,7 +104,7 @@ func statisticsRecoveryFixture(t *testing.T) (*gorm.DB, *redis.Client, proxyStat
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	if err := db.AutoMigrate(&domain.ProxyStatistic{}, &domain.ProxyStatisticEvent{}, &domain.ProxyStatisticStream{}, &domain.ProxyLatestStatistic{}, &domain.ProxyOverallStatus{}); err != nil {
+	if err := db.AutoMigrate(&domain.CheckerConfig{}, &domain.ProxyResponseBody{}, &domain.ProxyStatistic{}, &domain.ProxyStatisticEvent{}, &domain.ProxyStatisticStream{}, &domain.ProxyLatestStatistic{}, &domain.ProxyOverallStatus{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Exec("INSERT INTO proxies (id, host, port, country, estimated_type) VALUES (1, '192.0.2.1', 8080, '', '')").Error; err != nil {

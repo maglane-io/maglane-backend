@@ -8,6 +8,7 @@ import (
 
 	"maglane/internal/api/dto"
 	"maglane/internal/domain"
+	"maglane/internal/evidence"
 )
 
 // CheckerProfiles returns the checker settings of the evidence scenario: HTTP
@@ -80,6 +81,8 @@ func SeedAlertChecks(t *testing.T, db *gorm.DB, proxy domain.Proxy, workspaceID 
 	for i := range rows {
 		rows[i] = domain.ProxyStatistic{ProxyID: proxy.ID, ProtocolID: 1, JudgeID: 1, Alive: !alive, ResponseTime: 120, TransportProtocol: "tcp", CreatedAt: now, CheckEvidence: []domain.WorkspaceCheckEvidence{{WorkspaceID: workspaceID, ConfigKey: key, Alive: alive}}}
 	}
+	_, err := evidence.PrepareProxyStatisticsForInsert(db, rows, nil)
+	alertMust(t, err)
 	alertMust(t, db.Create(&rows).Error)
 }
 

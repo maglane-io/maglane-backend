@@ -44,9 +44,9 @@ FROM (
     JOIN proxy_latest_statistics pls ON pls.workspace_id = w.id AND pls.alive = TRUE
     LEFT JOIN proxy_checker_plans cp ON cp.workspace_id = w.id AND cp.proxy_id = pls.proxy_id AND cp.protocol_id = pls.protocol_id
     WHERE w.id IN ? AND w.checker_generation > 0 AND NOT w.checker_dirty
-      AND pls.config_key <> '' AND pls.config_key = COALESCE(cp.config_key,
-          CASE pls.protocol_id WHEN 1 THEN w.checker_http_key WHEN 2 THEN w.checker_https_key
-          WHEN 3 THEN w.checker_socks4_key WHEN 4 THEN w.checker_socks5_key ELSE '' END)
+      AND pls.config_id <> 0 AND pls.config_id = COALESCE(cp.config_id,
+          CASE pls.protocol_id WHEN 1 THEN w.checker_http_config_id WHEN 2 THEN w.checker_https_config_id
+          WHEN 3 THEN w.checker_socks4_config_id WHEN 4 THEN w.checker_socks5_config_id ELSE 0 END)
 ) alive
 JOIN (`+activeOwnership+`) up ON up.workspace_id = alive.workspace_id AND up.proxy_id = alive.proxy_id
 GROUP BY alive.workspace_id

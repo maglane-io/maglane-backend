@@ -7,6 +7,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 	"maglane/internal/domain"
+	"maglane/internal/evidence"
 	"maglane/internal/platform/pg"
 	testdb "maglane/internal/testkit/db"
 	"os"
@@ -30,6 +31,37 @@ func setupProxyIngestionPostgresTest(t testing.TB) *gorm.DB {
 func seedCheckerEvidenceTest(t *testing.T, db *gorm.DB) (domain.Workspace, domain.Workspace, domain.Proxy, domain.Judge) {
 	t.Helper()
 	return testdb.SeedCheckerEvidence(t, db)
+}
+
+func ensureDashboardConfigID(t testing.TB, db *gorm.DB, workspaceID uint, key string) int32 {
+	t.Helper()
+	if workspaceID == 0 || key == "" {
+		return 0
+	}
+	ids, err := evidence.EnsureCheckerConfigIDs(db, []evidence.CheckerConfigKey{{WorkspaceID: workspaceID, ConfigKey: key}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ids[evidence.CheckerConfigKey{WorkspaceID: workspaceID, ConfigKey: key}]
+}
+
+func ensureDashboardWorkspaceConfigIDs(t testing.TB, db *gorm.DB, ws *domain.Workspace) {
+	t.Helper()
+	ws.CheckerHTTPConfigID = ensureDashboardConfigID(t, db, ws.ID, ws.CheckerHTTPKey)
+	ws.CheckerHTTPSConfigID = ensureDashboardConfigID(t, db, ws.ID, ws.CheckerHTTPSKey)
+	ws.CheckerSOCKS4ConfigID = ensureDashboardConfigID(t, db, ws.ID, ws.CheckerSOCKS4Key)
+	ws.CheckerSOCKS5ConfigID = ensureDashboardConfigID(t, db, ws.ID, ws.CheckerSOCKS5Key)
+	if ws.CheckerHTTPConfigID == 0 && ws.CheckerHTTPSConfigID == 0 && ws.CheckerSOCKS4ConfigID == 0 && ws.CheckerSOCKS5ConfigID == 0 {
+		return
+	}
+	if err := db.Model(&domain.Workspace{}).Where("id = ?", ws.ID).Updates(map[string]any{
+		"checker_http_config_id":   ws.CheckerHTTPConfigID,
+		"checker_https_config_id":  ws.CheckerHTTPSConfigID,
+		"checker_socks4_config_id": ws.CheckerSOCKS4ConfigID,
+		"checker_socks5_config_id": ws.CheckerSOCKS5ConfigID,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
 }
 
 func seedCurrentLatestReadTest(t *testing.T, db *gorm.DB) []domain.Workspace {
@@ -57,6 +89,9 @@ func seedCurrentLatestReadTest(t *testing.T, db *gorm.DB) []domain.Workspace {
 	}
 	if err := db.Create(&workspaces).Error; err != nil {
 		t.Fatal(err)
+	}
+	for i := range workspaces {
+		ensureDashboardWorkspaceConfigIDs(t, db, &workspaces[i])
 	}
 	for _, workspace := range workspaces {
 		if err := db.Create(&domain.WorkspaceJudge{WorkspaceID: workspace.ID, JudgeID: 1}).Error; err != nil {
@@ -90,6 +125,7 @@ func seedCurrentLatestReadTest(t *testing.T, db *gorm.DB) []domain.Workspace {
 		{WorkspaceID: a.ID, ProxyID: 6, ProtocolID: 5, ConfigKey: "future-key"},
 		{WorkspaceID: a.ID, ProxyID: 11, ProtocolID: 4, ConfigKey: ""},
 	} {
+		plan.ConfigID = ensureDashboardConfigID(t, db, plan.WorkspaceID, plan.ConfigKey)
 		if err := db.Create(&plan).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -99,7 +135,7 @@ func seedCurrentLatestReadTest(t *testing.T, db *gorm.DB) []domain.Workspace {
 		t.Helper()
 		level := int(proxyID%3 + 1)
 		row := domain.ProxyLatestStatistic{WorkspaceID: workspaceID, ProxyID: proxyID, ProtocolID: protocol,
-			ConfigKey: key, TransportProtocol: transport, Alive: alive, ResponseTime: response,
+			ConfigID: ensureDashboardConfigID(t, db, workspaceID, key), ConfigKey: key, TransportProtocol: transport, Alive: alive, ResponseTime: response,
 			CheckedAt: checked.Add(time.Duration(proxyID) * time.Second), StatisticID: proxyID*10 + uint64(protocol), JudgeID: 1, LevelID: &level}
 		if proxyID == 6 {
 			row.JudgeID = 2 // The assigned-judge predicate still belongs to its caller.

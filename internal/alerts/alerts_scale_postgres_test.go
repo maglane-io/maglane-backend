@@ -27,6 +27,8 @@ func TestAlertsScaleCadencePostgres(t *testing.T) {
 	sqlDB.SetMaxIdleConns(32)
 	const workspaces, rulesPerWorkspace, total = 2000, 100, 200000
 	alertMust(t, db.Exec("INSERT INTO workspaces (name, checker_generation, checker_http_key) SELECT 'Scale ' || n, 1, 'scale-http' FROM generate_series(1, ?) n", workspaces).Error)
+	alertMust(t, db.Exec("INSERT INTO checker_configs (workspace_id, config_key) SELECT id, 'scale-http' FROM workspaces").Error)
+	alertMust(t, db.Exec("UPDATE workspaces w SET checker_http_config_id = cc.id FROM checker_configs cc WHERE cc.workspace_id = w.id AND cc.config_key = 'scale-http'").Error)
 	alertMust(t, db.Exec(`INSERT INTO alert_rules (workspace_id, name, metric, threshold, enabled, destination_ids, revision, status, sample_count, created_at, updated_at)
 SELECT w.id, 'Minimum routes ' || n, 'usable_routes', 1, TRUE, '[]'::jsonb, 1, 'unknown', 0, NOW(), NOW()
 FROM workspaces w CROSS JOIN generate_series(1, ?) n`, rulesPerWorkspace).Error)
@@ -50,8 +52,8 @@ FROM alert_destinations d WHERE d.workspace_id = r.workspace_id`).Error)
 			proxy := domain.Proxy{IP: "192.0.2.1", Port: 8080}
 			alertMust(t, db.Create(&proxy).Error)
 			alertMust(t, db.Exec("INSERT INTO user_proxies (workspace_id, proxy_id, state) SELECT id, ?, 'active' FROM workspaces", proxy.ID).Error)
-			alertMust(t, db.Exec(`INSERT INTO proxy_latest_statistics (workspace_id, config_key, proxy_id, protocol_id, statistic_id, alive, transport_protocol, checked_at)
-SELECT id, 'scale-http', ?, 1, 0, TRUE, 'tcp', ? FROM workspaces`, proxy.ID, now.Add(3*time.Minute)).Error)
+			alertMust(t, db.Exec(`INSERT INTO proxy_latest_statistics (workspace_id, config_id, proxy_id, protocol_id, statistic_id, alive, transport_protocol, checked_at)
+SELECT id, checker_http_config_id, ?, 1, 0, TRUE, 'tcp', ? FROM workspaces`, proxy.ID, now.Add(3*time.Minute)).Error)
 		}
 		observedAt := now.Add(time.Duration(pass) * time.Minute)
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)

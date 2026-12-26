@@ -12,22 +12,31 @@ import (
 	"gorm.io/gorm"
 )
 
-// These are the physical copies present in the release rehearsal, before the
-// model tags and explicit schema agreed on index names.
-var oldProxyFilterIndexNames = map[string]string{
-	"idx_workspace_proxy_filter_alive_latest":     "idx_user_proxy_filter_user_alive_latest",
-	"idx_workspace_proxy_filter_country":          "idx_user_proxy_filter_user_country",
-	"idx_workspace_proxy_filter_type":             "idx_user_proxy_filter_user_type",
-	"idx_workspace_proxy_filter_reputation":       "idx_user_proxy_filter_user_reputation",
-	"idx_user_proxy_filter_indexes_proxy_id":      "idx_user_proxy_filter_proxy_id",
-	"idx_user_proxy_filter_indexes_host":          "idx_user_proxy_filter_host",
-	"idx_user_proxy_filter_indexes_ip_address":    "idx_user_proxy_filter_ip_address",
-	"idx_user_proxy_filter_indexes_port":          "idx_user_proxy_filter_port",
-	"idx_user_proxy_filter_indexes_anonymity_key": "idx_user_proxy_filter_anonymity_key",
-	"idx_user_proxy_filter_indexes_alive_http":    "idx_user_proxy_filter_alive_http",
-	"idx_user_proxy_filter_indexes_alive_http_s":  "idx_user_proxy_filter_alive_https",
-	"idx_user_proxy_filter_indexes_alive_socks4":  "idx_user_proxy_filter_alive_socks4",
-	"idx_user_proxy_filter_indexes_alive_socks5":  "idx_user_proxy_filter_alive_socks5",
+// These are the legacy physical indexes retired in favor of the lean
+// workspace-scoped index set, plus the old duplicate names for retained indexes.
+var oldProxyFilterIndexDefs = map[string]string{
+	"idx_user_proxy_filter_user_alive_latest":    "(workspace_id, alive, latest_check DESC)",
+	"idx_workspace_proxy_filter_alive_latest":    "(workspace_id, alive, latest_check DESC)",
+	"idx_workspace_proxy_filter_country":         "(workspace_id, LOWER(country))",
+	"idx_workspace_proxy_filter_type":            "(workspace_id, LOWER(estimated_type))",
+	"idx_user_proxy_filter_user_reputation":      "(workspace_id, reputation_label, reputation_score DESC)",
+	"idx_workspace_proxy_filter_reputation":      "(workspace_id, reputation_label, reputation_score DESC)",
+	"idx_user_proxy_filter_proxy_id":             "(proxy_id)",
+	"idx_user_proxy_filter_indexes_proxy_id":     "(proxy_id)",
+	"idx_user_proxy_filter_host":                 "(host)",
+	"idx_user_proxy_filter_indexes_host":         "(host)",
+	"idx_user_proxy_filter_ip_address":           "(ip_address)",
+	"idx_user_proxy_filter_indexes_ip_address":   "(ip_address)",
+	"idx_user_proxy_filter_port":                 "(port)",
+	"idx_user_proxy_filter_indexes_port":         "(port)",
+	"idx_user_proxy_filter_alive_http":           "(alive_http)",
+	"idx_user_proxy_filter_indexes_alive_http":   "(alive_http)",
+	"idx_user_proxy_filter_alive_https":          "(alive_https)",
+	"idx_user_proxy_filter_indexes_alive_http_s": "(alive_https)",
+	"idx_user_proxy_filter_alive_socks4":         "(alive_socks4)",
+	"idx_user_proxy_filter_indexes_alive_socks4": "(alive_socks4)",
+	"idx_user_proxy_filter_alive_socks5":         "(alive_socks5)",
+	"idx_user_proxy_filter_indexes_alive_socks5": "(alive_socks5)",
 }
 
 func proxyFilterIndexDefinitions(t testing.TB, db *gorm.DB) map[string]string {
@@ -47,17 +56,8 @@ WHERE i.indrelid='user_proxy_filter_indexes'::regclass ORDER BY c.relname`).Scan
 
 func createOldProxyFilterIndexes(t testing.TB, db *gorm.DB) {
 	t.Helper()
-	definitions := proxyFilterIndexDefinitions(t, db)
-	for old, canonical := range oldProxyFilterIndexNames {
-		definition := definitions[canonical]
-		if definition == "" {
-			t.Fatal("canonical index missing", canonical)
-		}
-		prefix := "CREATE INDEX " + canonical + " ON "
-		if !strings.HasPrefix(definition, prefix) {
-			t.Fatal("unexpected canonical definition", definition)
-		}
-		if err := db.Exec("CREATE INDEX " + pg.QuoteIdentifier(old) + " ON " + strings.TrimPrefix(definition, prefix)).Error; err != nil {
+	for old, def := range oldProxyFilterIndexDefs {
+		if err := db.Exec("CREATE INDEX " + pg.QuoteIdentifier(old) + " ON user_proxy_filter_indexes " + def).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -168,9 +168,9 @@ func TestProxyFilterIndexCleanupPreservesDifferentAndCustomIndexesPostgres(t *te
 			t.Skip("NULLS NOT DISTINCT indexes require PostgreSQL 15")
 		}
 		for _, statement := range []string{
-			`DROP INDEX idx_user_proxy_filter_port`,
-			`CREATE UNIQUE INDEX idx_user_proxy_filter_port ON user_proxy_filter_indexes (port) NULLS NOT DISTINCT`,
-			`CREATE UNIQUE INDEX idx_user_proxy_filter_indexes_port ON user_proxy_filter_indexes (port)`,
+			`DROP INDEX IF EXISTS idx_user_proxy_filter_user_country`,
+			`CREATE UNIQUE INDEX idx_user_proxy_filter_user_country ON user_proxy_filter_indexes (workspace_id, LOWER(country)) NULLS NOT DISTINCT`,
+			`CREATE UNIQUE INDEX idx_workspace_proxy_filter_country ON user_proxy_filter_indexes (workspace_id, LOWER(country))`,
 		} {
 			if err := db.Exec(statement).Error; err != nil {
 				t.Fatal(err)

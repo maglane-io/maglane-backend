@@ -46,9 +46,9 @@ func BuildAliveProxyQuery(tx *gorm.DB, rotator *domain.RotatingProxy) *gorm.DB {
 		Joins("JOIN proxy_latest_statistics pls ON pls.proxy_id = proxies.id AND pls.workspace_id = CASE WHEN checker_workspace.checker_generation = 0 THEN 0 ELSE checker_workspace.id END AND pls.protocol_id = ? AND pls.alive = ? AND (pls.transport_protocol = 'tcp' OR pls.workspace_id = 0)", protocolID, true).
 		Joins("LEFT JOIN proxy_checker_plans cp ON cp.workspace_id = up.workspace_id AND cp.proxy_id = proxies.id AND cp.protocol_id = pls.protocol_id").
 		Where(`(checker_workspace.checker_generation = 0 OR
-			(checker_workspace.checker_generation > 0 AND pls.config_key <> '' AND
-			pls.config_key = COALESCE(cp.config_key,
-				CASE pls.protocol_id WHEN 1 THEN checker_workspace.checker_http_key WHEN 2 THEN checker_workspace.checker_https_key WHEN 3 THEN checker_workspace.checker_socks4_key WHEN 4 THEN checker_workspace.checker_socks5_key ELSE '' END)))`)
+			(checker_workspace.checker_generation > 0 AND pls.config_id <> 0 AND
+			pls.config_id = COALESCE(cp.config_id,
+				CASE pls.protocol_id WHEN 1 THEN checker_workspace.checker_http_config_id WHEN 2 THEN checker_workspace.checker_https_config_id WHEN 3 THEN checker_workspace.checker_socks4_config_id WHEN 4 THEN checker_workspace.checker_socks5_config_id ELSE 0 END)))`)
 
 	query = applyReputationFilter(query, filterLabels, rotator.Filters.MinReputationScore)
 	query = applyRotatorFilters(query, rotator.Filters)
@@ -75,22 +75,20 @@ func applyUptimeFilter(query *gorm.DB, tx *gorm.DB, protocolID int, uptimeFilter
 		return query
 	}
 
-	// History records one physical request. Expand its workspace evidence so a
-	// shared request can have different validation outcomes in each workspace.
-	evidenceTable := "jsonb_to_recordset(COALESCE(psr.check_evidence, '[]'::jsonb)) AS e(workspace_id bigint, config_key text, alive boolean)"
-	workspaceExpr, keyExpr, aliveExpr := "e.workspace_id", "e.config_key", "e.alive"
+	// History records one physical request with compact signed config IDs
+	// (+config_id = alive, -config_id = dead), scoped to this workspace and key.
+	matchExpr := "(psr.evidence_id IN (pls.config_id, -pls.config_id) OR pls.config_id = ANY(psr.evidence_ids) OR -pls.config_id = ANY(psr.evidence_ids))"
+	aliveExpr := "(psr.evidence_id = pls.config_id OR pls.config_id = ANY(psr.evidence_ids))"
 	if tx.Dialector.Name() == "sqlite" {
-		evidenceTable = "json_each(COALESCE(psr.check_evidence, '[]')) e"
-		workspaceExpr = "json_extract(e.value, '$.workspace_id')"
-		keyExpr = "json_extract(e.value, '$.config_key')"
-		aliveExpr = "json_extract(e.value, '$.alive')"
+		matchExpr = "(psr.evidence_id IN (pls.config_id, -pls.config_id) OR EXISTS (SELECT 1 FROM json_each(psr.evidence_ids) e WHERE CAST(e.value AS INTEGER) IN (pls.config_id, -pls.config_id)))"
+		aliveExpr = "(psr.evidence_id = pls.config_id OR EXISTS (SELECT 1 FROM json_each(psr.evidence_ids) e WHERE CAST(e.value AS INTEGER) = pls.config_id))"
 	}
-	// Correlate history before expanding evidence. A candidate cannot scan
+	// Correlate history before matching evidence. A candidate cannot scan
 	// retained history belonging to unrelated routes or workspaces.
 	evidenceUptime := "SELECT ROUND(100.0 * SUM(CASE WHEN " + aliveExpr + " THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0), 1) " +
-		"FROM proxy_statistics psr CROSS JOIN " + evidenceTable +
-		" WHERE psr.proxy_id = proxies.id AND psr.protocol_id = ? AND psr.transport_protocol = 'tcp' " +
-		"AND " + workspaceExpr + " = pls.workspace_id AND " + keyExpr + " = pls.config_key"
+		"FROM proxy_statistics psr " +
+		"WHERE psr.proxy_id = proxies.id AND psr.protocol_id = ? AND psr.transport_protocol = 'tcp' " +
+		"AND " + matchExpr
 	legacyUptime := "SELECT ROUND(100.0 * SUM(CASE WHEN psr.alive THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0), 1) " +
 		"FROM proxy_statistics psr WHERE psr.proxy_id = proxies.id AND psr.protocol_id = ?"
 	comparison := ">="

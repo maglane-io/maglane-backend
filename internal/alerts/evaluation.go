@@ -46,14 +46,40 @@ func loadAlertCheckAggregates(tx *gorm.DB, workspaceIDs []uint, now time.Time) (
 	if len(workspaceIDs) == 0 {
 		return result, nil
 	}
-	evidence := "jsonb_to_recordset(COALESCE(ps.check_evidence, '[]'::jsonb)) AS e(workspace_id bigint, config_key text, alive boolean)"
-	workspaceExpr, aliveExpr, keyExpr := "e.workspace_id", "e.alive", "e.config_key"
-	if tx.Dialector.Name() == "sqlite" {
-		evidence = "json_each(COALESCE(ps.check_evidence, '[]')) AS e"
-		workspaceExpr, aliveExpr, keyExpr = "json_extract(e.value, '$.workspace_id')", "json_extract(e.value, '$.alive')", "json_extract(e.value, '$.config_key')"
-	}
 	var rows []alertCheckAggregate
-	err := tx.Raw("SELECT "+workspaceExpr+" AS workspace_id, ps.protocol_id, ps.transport_protocol AS transport, COUNT(*) AS samples, SUM(CASE WHEN "+aliveExpr+" THEN 1 ELSE 0 END) AS successes, SUM(CASE WHEN "+aliveExpr+" THEN ps.response_time ELSE 0 END) AS latency_total FROM proxy_statistics ps CROSS JOIN "+evidence+" WHERE ps.created_at >= ? AND ps.created_at <= ? AND "+workspaceExpr+" IN ? AND COALESCE("+keyExpr+", '') <> '' GROUP BY "+workspaceExpr+", ps.protocol_id, ps.transport_protocol", now.Add(-AlertWindow), now, workspaceIDs).Scan(&rows).Error
+	var err error
+	since := now.Add(-AlertWindow)
+	if tx.Dialector.Name() == "sqlite" {
+		err = tx.Raw(`
+			SELECT cc.workspace_id, ps.protocol_id, ps.transport_protocol AS transport,
+			       COUNT(*) AS samples,
+			       SUM(CASE WHEN ev.val > 0 THEN 1 ELSE 0 END) AS successes,
+			       SUM(CASE WHEN ev.val > 0 THEN ps.response_time ELSE 0 END) AS latency_total
+			FROM proxy_statistics ps
+			JOIN (
+				SELECT id, evidence_id AS val FROM proxy_statistics WHERE evidence_id IS NOT NULL AND created_at >= ? AND created_at <= ?
+				UNION ALL
+				SELECT ps2.id, CAST(e.value AS INTEGER) AS val FROM proxy_statistics ps2, json_each(ps2.evidence_ids) e WHERE ps2.evidence_ids IS NOT NULL AND ps2.created_at >= ? AND ps2.created_at <= ?
+			) ev ON ev.id = ps.id
+			JOIN checker_configs cc ON cc.id = ABS(ev.val)
+			WHERE ps.created_at >= ? AND ps.created_at <= ? AND cc.workspace_id IN ? AND cc.config_key <> ''
+			GROUP BY cc.workspace_id, ps.protocol_id, ps.transport_protocol
+		`, since, now, since, now, since, now, workspaceIDs).Scan(&rows).Error
+	} else {
+		err = tx.Raw(`
+			SELECT cc.workspace_id, ps.protocol_id, ps.transport_protocol AS transport,
+			       COUNT(*) AS samples,
+			       SUM(CASE WHEN ev.val > 0 THEN 1 ELSE 0 END) AS successes,
+			       SUM(CASE WHEN ev.val > 0 THEN ps.response_time ELSE 0 END) AS latency_total
+			FROM proxy_statistics ps
+			CROSS JOIN LATERAL unnest(
+				CASE WHEN ps.evidence_id IS NOT NULL THEN ARRAY[ps.evidence_id] ELSE ps.evidence_ids END
+			) AS ev(val)
+			JOIN checker_configs cc ON cc.id = ABS(ev.val)
+			WHERE ps.created_at >= ? AND ps.created_at <= ? AND cc.workspace_id IN ? AND cc.config_key <> ''
+			GROUP BY cc.workspace_id, ps.protocol_id, ps.transport_protocol
+		`, since, now, workspaceIDs).Scan(&rows).Error
+	}
 	for _, row := range rows {
 		result[alertMetricKey{row.WorkspaceID, row.ProtocolID, row.Transport}] = row
 	}
@@ -370,8 +396,8 @@ SELECT up.workspace_id, up.proxy_id, pls.alive, pls.checked_at, w.checker_genera
 FROM user_proxies up JOIN workspaces w ON w.id = up.workspace_id AND w.checker_generation > 0 AND NOT w.checker_dirty
 JOIN proxy_latest_statistics pls ON pls.workspace_id = up.workspace_id AND pls.proxy_id = up.proxy_id
 LEFT JOIN proxy_checker_plans cp ON cp.workspace_id = up.workspace_id AND cp.proxy_id = up.proxy_id AND cp.protocol_id = pls.protocol_id
-WHERE up.workspace_id IN ? AND up.state = ? AND pls.config_key <> '' AND pls.config_key = COALESCE(cp.config_key,
-CASE pls.protocol_id WHEN 1 THEN w.checker_http_key WHEN 2 THEN w.checker_https_key WHEN 3 THEN w.checker_socks4_key WHEN 4 THEN w.checker_socks5_key ELSE '' END)
+WHERE up.workspace_id IN ? AND up.state = ? AND pls.config_id <> 0 AND pls.config_id = COALESCE(cp.config_id,
+CASE pls.protocol_id WHEN 1 THEN w.checker_http_config_id WHEN 2 THEN w.checker_https_config_id WHEN 3 THEN w.checker_socks4_config_id WHEN 4 THEN w.checker_socks5_config_id ELSE 0 END)
 UNION ALL
 SELECT up.workspace_id, up.proxy_id, pls.alive, pls.checked_at, w.checker_generation
 FROM user_proxies up JOIN workspaces w ON w.id = up.workspace_id AND w.checker_generation = 0 AND NOT w.checker_dirty

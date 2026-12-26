@@ -73,18 +73,17 @@ func TestViewBuildsOnceThenServesFromTheSnapshotPostgres(t *testing.T) {
 	}
 	// More candidates than the stored 50: alive and dead routes, shared check
 	// times (ties broken by route ID) and routes never checked (NULL times).
-	for _, statement := range []string{
-		`INSERT INTO proxies (id,host,ip_address,port,country,estimated_type) SELECT n,'198.51.100.7','198.51.100.7',9000+n,'FR','' FROM generate_series(100,169) n`,
-		`INSERT INTO user_proxies (workspace_id,proxy_id,state) SELECT ?,n,'active' FROM generate_series(100,169) n`,
-		`INSERT INTO proxy_latest_statistics (workspace_id,config_key,transport_protocol,proxy_id,protocol_id,alive,statistic_id,response_time,attempt,judge_id,checked_at,created_at,updated_at)
-		 SELECT ?,'http-a','tcp',n,1,n%3<>0,n*10+1,40+n%7,0,1,'2026-10-21 13:00:00+00'::timestamptz+(n%5)*interval '1 minute',now(),now()
-		 FROM generate_series(100,159) n`,
+	for _, statement := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO proxies (id,host,ip_address,port,country,estimated_type) SELECT n,'198.51.100.7','198.51.100.7',9000+n,'FR','' FROM generate_series(100,169) n`, nil},
+		{`INSERT INTO user_proxies (workspace_id,proxy_id,state) SELECT ?,n,'active' FROM generate_series(100,169) n`, []any{owner.ID}},
+		{`INSERT INTO proxy_latest_statistics (workspace_id,config_id,transport_protocol,proxy_id,protocol_id,alive,statistic_id,response_time,attempt,judge_id,checked_at)
+		 SELECT ?,?,'tcp',n,1,n%3<>0,n*10+1,40+n%7,0,1,'2026-10-21 13:00:00+00'::timestamptz+(n%5)*interval '1 minute'
+		 FROM generate_series(100,159) n`, []any{owner.ID, owner.CheckerHTTPConfigID}},
 	} {
-		var args []any
-		if strings.Contains(statement, "?") {
-			args = append(args, owner.ID)
-		}
-		if err := db.Exec(statement, args...).Error; err != nil {
+		if err := db.Exec(statement.sql, statement.args...).Error; err != nil {
 			t.Fatal(err)
 		}
 	}

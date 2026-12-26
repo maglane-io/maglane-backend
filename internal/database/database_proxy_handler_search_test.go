@@ -81,7 +81,7 @@ func TestBuildProxySearchPredicate_AvoidsCastHeavyPredicates(t *testing.T) {
 	if !strings.Contains(sql, "ufi.alive") {
 		t.Fatalf("expected status predicate in %q", sql)
 	}
-	if !strings.Contains(sql, "LOWER(ufi.host) LIKE ?") {
+	if !strings.Contains(sql, "LOWER(COALESCE(ufi.host, '')) LIKE ?") {
 		t.Fatalf("expected hostname predicate in %q", sql)
 	}
 	if !strings.Contains(sql, "proxy_tag_assignments") || !strings.Contains(sql, "pt.name_key LIKE ?") {
@@ -171,6 +171,19 @@ func TestIsLikelyProxyIPSearchRecognizesBothAddressFamilies(t *testing.T) {
 	for _, search := range []string{"", "alive", "3128", "2001:db8"} {
 		if isLikelyProxyIPSearch(search) {
 			t.Errorf("isLikelyProxyIPSearch(%q) = true, want false", search)
+		}
+	}
+}
+
+func TestCanUseIndexedProxyTextSearchExcludesLikeWildcards(t *testing.T) {
+	for _, search := range []string{"germany", "special", "no-such-term", "proxy123"} {
+		if !canUseIndexedProxyTextSearch(search) {
+			t.Errorf("canUseIndexedProxyTextSearch(%q) = false, want true", search)
+		}
+	}
+	for _, search := range []string{"", "de", "alive", "dead", "3128", "a%b", "ger%many", "r_g", `foo\bar`} {
+		if canUseIndexedProxyTextSearch(search) {
+			t.Errorf("canUseIndexedProxyTextSearch(%q) = true, want false", search)
 		}
 	}
 }

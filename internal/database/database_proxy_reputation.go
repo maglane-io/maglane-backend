@@ -95,13 +95,6 @@ type proxyReputationSummary struct {
 	Metrics    reputation.Metrics
 }
 
-type overallComponentSignal struct {
-	Score   float64 `json:"score"`
-	Label   string  `json:"label"`
-	Checks  int     `json:"checks"`
-	Success int     `json:"success"`
-}
-
 type overallAbuseSignal struct {
 	AbuseConfidenceScore int        `json:"abuse_confidence_score"`
 	ReputationScore      float64    `json:"reputation_score"`
@@ -116,12 +109,6 @@ type overallAbuseSignal struct {
 	IsTor                bool       `json:"is_tor"`
 	Weight               float64    `json:"weight"`
 	LastReportedAt       *time.Time `json:"last_reported_at,omitempty"`
-}
-
-type overallSignalPayload struct {
-	Components map[string]overallComponentSignal `json:"components"`
-	Combined   reputation.SignalValues           `json:"combined"`
-	AbuseIPDB  *overallAbuseSignal               `json:"abuseipdb,omitempty"`
 }
 
 // RecalculateProxyReputations recomputes per-proxy, per-protocol reputation scores for the given proxy IDs.
@@ -249,9 +236,9 @@ func buildReputationsFromInputs(inputs []*proxyReputationInput, now time.Time) [
 			metrics := buildMetricsFromSummary(protoSummary, input)
 			result := reputation.ScoreCompact(metrics, now, nil)
 
-			signals, err := json.Marshal(result.Signals)
+			signals, err := domain.EncodeReputationSignals(result.Signals.ToMap())
 			if err != nil {
-				log.Error("reputation: marshal signals", "proxy_id", input.ProxyID, "protocol", protoSummary.Protocol, "error", err)
+				log.Error("reputation: encode signals", "proxy_id", input.ProxyID, "protocol", protoSummary.Protocol, "error", err)
 				continue
 			}
 
@@ -736,7 +723,7 @@ func loadWarmReputationDeltaPostgres(
 	}
 
 	// Uses proxy_statistics' existing idx_proxy_statistics_proxy_created_id
-	// (proxy_id, created_at DESC, id DESC) with plan-time partition pruning
+	// (proxy_id, created_at DESC) with plan-time partition pruning
 	// via ps.created_at >= batchMinSinceAt and row-value index stop.
 	const query = `
 WITH req AS MATERIALIZED (
@@ -1600,23 +1587,27 @@ func buildOverallReputation(input *proxyReputationInput, summaries []proxyReputa
 		}
 	}
 
-	components := make(map[string]overallComponentSignal, len(summaries))
+	components := make(map[string]any, len(summaries))
 	for _, summary := range summaries {
-		components[summary.Protocol] = overallComponentSignal{
-			Score:   summary.Score,
-			Label:   summary.Label,
-			Checks:  summary.Metrics.TotalChecks,
-			Success: summary.Metrics.SuccessfulChecks,
+		components[summary.Protocol] = map[string]any{
+			"score":   summary.Score,
+			"label":   summary.Label,
+			"checks":  summary.Metrics.TotalChecks,
+			"success": summary.Metrics.SuccessfulChecks,
 		}
 	}
 
-	payload, err := json.Marshal(overallSignalPayload{
-		Components: components,
-		Combined:   result.Signals,
-		AbuseIPDB:  abuseSignals,
-	})
+	signals := map[string]any{
+		"components": components,
+		"combined":   result.Signals.ToMap(),
+	}
+	if abuseSignals != nil {
+		signals["abuseipdb"] = abuseSignals
+	}
+
+	payload, err := domain.EncodeReputationSignals(signals)
 	if err != nil {
-		return nil, fmt.Errorf("marshal overall signals: %w", err)
+		return nil, fmt.Errorf("encode overall signals: %w", err)
 	}
 
 	return &domain.ProxyReputation{
@@ -1716,7 +1707,7 @@ func upsertProxyReputationsChunk(db *gorm.DB, reps []domain.ProxyReputation) err
 
 	return db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "proxy_id"}, {Name: "kind"}},
-		DoUpdates: clause.AssignmentColumns([]string{"score", "label", "signals", "calculated_at", "updated_at"}),
+		DoUpdates: clause.AssignmentColumns([]string{"score", "label", "signals", "calculated_at"}),
 	}).Create(&reps).Error
 }
 
@@ -1732,14 +1723,14 @@ WITH input AS MATERIALIZED (
 		r.kind,
 		r.score,
 		r.label,
-		r.signals,
+		decode(r.signals_hex, 'hex') AS signals,
 		r.calculated_at
 	FROM jsonb_to_recordset(CAST(? AS jsonb)) AS r(
 		proxy_id bigint,
 		kind varchar(16),
 		score numeric(5,2),
 		label varchar(16),
-		signals jsonb,
+		signals_hex text,
 		calculated_at timestamptz
 	)
 ),
@@ -1748,22 +1739,20 @@ updated AS (
 	SET score = i.score,
 		label = i.label,
 		signals = i.signals,
-		calculated_at = i.calculated_at,
-		updated_at = ?
+		calculated_at = i.calculated_at
 	FROM input i
 	WHERE pr.proxy_id = i.proxy_id
 	  AND pr.kind = i.kind
 	RETURNING pr.proxy_id, pr.kind
 )
-INSERT INTO proxy_reputations (proxy_id, kind, score, label, signals, calculated_at, updated_at)
+INSERT INTO proxy_reputations (proxy_id, kind, score, label, signals, calculated_at)
 SELECT
 	i.proxy_id,
 	i.kind,
 	i.score,
 	i.label,
 	i.signals,
-	i.calculated_at,
-	?
+	i.calculated_at
 FROM input i
 WHERE NOT EXISTS (
 	SELECT 1 FROM updated u WHERE u.proxy_id = i.proxy_id AND u.kind = i.kind
@@ -1772,16 +1761,15 @@ ON CONFLICT (proxy_id, kind) DO UPDATE
 SET score = EXCLUDED.score,
 	label = EXCLUDED.label,
 	signals = EXCLUDED.signals,
-	calculated_at = EXCLUDED.calculated_at,
-	updated_at = EXCLUDED.updated_at`
+	calculated_at = EXCLUDED.calculated_at`
 
-	return db.Exec(query, payload, now, now).Error
+	return db.Exec(query, payload).Error
 }
 
 func encodePostgresReputationUpsertPayload(reps []domain.ProxyReputation, now time.Time) string {
 	est := 2
 	for _, rep := range reps {
-		est += 128 + len(rep.Signals)
+		est += 128 + hex.EncodedLen(len(rep.Signals))
 	}
 	buf := make([]byte, 0, est)
 	buf = append(buf, '[')
@@ -1807,9 +1795,12 @@ func encodePostgresReputationUpsertPayload(reps []domain.ProxyReputation, now ti
 		buf = strconv.AppendFloat(buf, score, 'f', 2, 64)
 		buf = append(buf, `,"label":`...)
 		buf = appendJSONString(buf, rep.Label)
-		buf = append(buf, `,"signals":`...)
+		// signals is bytea: hex keeps the binary encoding valid inside JSON.
+		buf = append(buf, `,"signals_hex":`...)
 		if len(rep.Signals) > 0 {
-			buf = append(buf, rep.Signals...)
+			buf = append(buf, '"')
+			buf = hex.AppendEncode(buf, rep.Signals)
+			buf = append(buf, '"')
 		} else {
 			buf = append(buf, "null"...)
 		}
@@ -1844,7 +1835,6 @@ func upsertProxyReputationsChunkWithoutConstraint(db *gorm.DB, reps []domain.Pro
 	}
 
 	deduped := dedupeProxyReputationsForUpsert(reps)
-	now := time.Now().UTC()
 
 	return db.Transaction(func(tx *gorm.DB) error {
 		for _, rep := range deduped {
@@ -1860,7 +1850,6 @@ func upsertProxyReputationsChunkWithoutConstraint(db *gorm.DB, reps []domain.Pro
 					"label":         rep.Label,
 					"signals":       rep.Signals,
 					"calculated_at": rep.CalculatedAt,
-					"updated_at":    now,
 				})
 			if result.Error != nil {
 				return result.Error

@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"math"
 	"reflect"
@@ -187,13 +188,17 @@ func TestPostgresTimestamptzArrayLiteral(t *testing.T) {
 
 func TestEncodePostgresReputationUpsertPayload(t *testing.T) {
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	signals, err := domain.EncodeReputationSignals(map[string]any{"uptime_score": 1, "isp": `Acme "Net" \ Inc`})
+	if err != nil {
+		t.Fatal(err)
+	}
 	reps := []domain.ProxyReputation{
 		{
 			ProxyID:      10,
 			Kind:         "http",
 			Score:        87.25,
 			Label:        "good",
-			Signals:      []byte(`{"uptime_score":1,"isp":"Acme \"Net\" \\ Inc"}`),
+			Signals:      signals,
 			CalculatedAt: now,
 		},
 		{
@@ -207,12 +212,12 @@ func TestEncodePostgresReputationUpsertPayload(t *testing.T) {
 
 	raw := encodePostgresReputationUpsertPayload(reps, now)
 	var decoded []struct {
-		ProxyID      uint64         `json:"proxy_id"`
-		Kind         string         `json:"kind"`
-		Score        float64        `json:"score"`
-		Label        string         `json:"label"`
-		Signals      map[string]any `json:"signals"`
-		CalculatedAt time.Time      `json:"calculated_at"`
+		ProxyID      uint64    `json:"proxy_id"`
+		Kind         string    `json:"kind"`
+		Score        float64   `json:"score"`
+		Label        string    `json:"label"`
+		SignalsHex   *string   `json:"signals_hex"`
+		CalculatedAt time.Time `json:"calculated_at"`
 	}
 	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
 		t.Fatalf("unmarshal encoded payload: %v\npayload=%s", err, raw)
@@ -220,10 +225,10 @@ func TestEncodePostgresReputationUpsertPayload(t *testing.T) {
 	if len(decoded) != 2 {
 		t.Fatalf("decoded len = %d, want 2", len(decoded))
 	}
-	if decoded[0].ProxyID != 10 || decoded[0].Score != 87.25 || decoded[0].Signals["isp"] != `Acme "Net" \ Inc` {
+	if decoded[0].ProxyID != 10 || decoded[0].Score != 87.25 || decoded[0].SignalsHex == nil || *decoded[0].SignalsHex != hex.EncodeToString(signals) {
 		t.Fatalf("unexpected first row: %+v", decoded[0])
 	}
-	if decoded[1].ProxyID != 11 || decoded[1].Score != 0 || decoded[1].Label != `poor"quote` || decoded[1].Signals != nil || !decoded[1].CalculatedAt.Equal(now) {
+	if decoded[1].ProxyID != 11 || decoded[1].Score != 0 || decoded[1].Label != `poor"quote` || decoded[1].SignalsHex != nil || !decoded[1].CalculatedAt.Equal(now) {
 		t.Fatalf("unexpected second row: %+v", decoded[1])
 	}
 }

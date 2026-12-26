@@ -36,7 +36,9 @@ func TestCheckerRefreshScalePostgres(t *testing.T) {
 	a.CheckerConfig.Rules = []dto.TagCheckerRule{{TagID: special.ID, Mode: "add", Protocols: []string{"http"}, Timeout: &specialTimeout}, {TagID: common.ID, Mode: "add", Protocols: []string{"http"}, Timeout: &commonTimeout}}
 	judge.SetUp()
 	fixture := checkerconfig.Build(a, []domain.ProxyTagAssignment{{WorkspaceID: a.ID, ProxyID: proxy.ID, ProxyTagID: common.ID}}, []domain.JudgeWithRegex{{Judge: &judge, Regex: "accepted"}}, config.GetConfig().Checker.StandardHeader)
-	if err := db.Model(&a).Updates(map[string]any{"checker_config": a.CheckerConfig, "checker_generation": 1, "checker_revision": 1, "checker_full_revision": 1, "checker_projected_revision": 1, "checker_http_key": fixture.Default.Keys[0]}).Error; err != nil {
+	defaultHTTPID := ensureTestConfigID(t, db, a.ID, fixture.Default.Keys[0])
+	planHTTPID := ensureTestConfigID(t, db, a.ID, fixture.Plan(proxy.ID).Keys[0])
+	if err := db.Model(&a).Updates(map[string]any{"checker_config": a.CheckerConfig, "checker_generation": 1, "checker_revision": 1, "checker_full_revision": 1, "checker_projected_revision": 1, "checker_http_key": fixture.Default.Keys[0], "checker_http_config_id": defaultHTTPID}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := schema.EnsureReadModelSchema(db); err != nil {
@@ -55,8 +57,8 @@ func TestCheckerRefreshScalePostgres(t *testing.T) {
 		// assignments choose a cached plan based on the original single row.
 		{`ANALYZE user_proxies`, nil},
 		{`INSERT INTO proxy_tag_assignments (workspace_id,proxy_id,proxy_tag_id) SELECT workspace_id,proxy_id,? FROM user_proxies WHERE workspace_id=?`, []any{common.ID, a.ID}},
-		{`INSERT INTO proxy_checker_plans (workspace_id,proxy_id,protocol_id,config_key,transport) SELECT workspace_id,proxy_id,1,?,'tcp' FROM user_proxies WHERE workspace_id=?`, []any{fixture.Plan(proxy.ID).Keys[0], a.ID}},
-		{`INSERT INTO proxy_latest_statistics (workspace_id,config_key,proxy_id,protocol_id,alive,statistic_id,response_time,checked_at) SELECT workspace_id,?,proxy_id,1,proxy_id%2=0,proxy_id,50,'2026-10-01'::timestamptz+proxy_id*interval '1 second' FROM user_proxies WHERE workspace_id=?`, []any{fixture.Plan(proxy.ID).Keys[0], a.ID}},
+		{`INSERT INTO proxy_checker_plans (workspace_id,proxy_id,protocol_id,config_id,transport) SELECT workspace_id,proxy_id,1,?,'tcp' FROM user_proxies WHERE workspace_id=?`, []any{planHTTPID, a.ID}},
+		{`INSERT INTO proxy_latest_statistics (workspace_id,config_id,proxy_id,protocol_id,alive,statistic_id,response_time,checked_at) SELECT workspace_id,?,proxy_id,1,proxy_id%2=0,proxy_id,50,'2026-10-01'::timestamptz+proxy_id*interval '1 second' FROM user_proxies WHERE workspace_id=?`, []any{planHTTPID, a.ID}},
 		{`INSERT INTO user_proxy_filter_indexes (workspace_id,proxy_id,host,ip_address,port,state,alive,latest_check) SELECT workspace_id,proxy_id,'192.0.2.2','192.0.2.2',8080,'active',proxy_id%2=0,'2026-10-01'::timestamptz+proxy_id*interval '1 second' FROM user_proxies WHERE workspace_id=?`, []any{a.ID}},
 	} {
 		if err := db.Exec(stmt.sql, stmt.args...).Error; err != nil {

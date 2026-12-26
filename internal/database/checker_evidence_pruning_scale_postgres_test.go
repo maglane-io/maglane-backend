@@ -31,10 +31,20 @@ func TestCheckerEvidencePrunePageBoundsPopulatedInventoryPostgres(t *testing.T) 
 	if err := db.Create(&domain.Protocol{ID: 1, Name: "http"}).Error; err != nil {
 		t.Fatal(err)
 	}
+	var firstWorkspaceID uint
+	var obsoleteID int32
 	for i := 0; i < 8; i++ {
-		if err := db.Create(&domain.Workspace{Name: fmt.Sprintf("Prune owner %d", i), CheckerGeneration: 1, CheckerHTTPKey: "current"}).Error; err != nil {
+		w := domain.Workspace{Name: fmt.Sprintf("Prune owner %d", i), CheckerGeneration: 1, CheckerHTTPKey: "current"}
+		if err := db.Create(&w).Error; err != nil {
 			t.Fatal(err)
 		}
+		// Allocate the obsolete config_id before "current" for workspace 0 so it
+		// sorts first in the primary key (workspace_id, config_id, proxy_id, protocol_id).
+		if i == 0 {
+			firstWorkspaceID = w.ID
+			obsoleteID = ensureTestConfigID(t, db, w.ID, "archived")
+		}
+		ensureTestWorkspaceConfigIDs(t, db, &w)
 	}
 	var foreignKeys []struct{ TableName, ConstraintName, Definition string }
 	if err := db.Raw(`SELECT c.conrelid::regclass::text AS table_name, c.conname AS constraint_name,
@@ -52,8 +62,8 @@ WHERE c.conrelid IN ('user_proxies'::regclass,'proxy_latest_statistics'::regclas
 		`ANALYZE proxies`, `ANALYZE workspaces`,
 		fmt.Sprintf(`INSERT INTO user_proxies (workspace_id,proxy_id,state) SELECT w.id,n,'active' FROM workspaces w CROSS JOIN generate_series(1,%d) n`, routes),
 		`ANALYZE user_proxies`,
-		fmt.Sprintf(`INSERT INTO proxy_latest_statistics (workspace_id,config_key,transport_protocol,proxy_id,protocol_id,alive,statistic_id,checked_at)
-SELECT w.id,'current','tcp',n,1,TRUE,n,CURRENT_TIMESTAMP FROM workspaces w CROSS JOIN generate_series(1,%d) n`, routes),
+		fmt.Sprintf(`INSERT INTO proxy_latest_statistics (workspace_id,config_id,transport_protocol,proxy_id,protocol_id,alive,statistic_id,checked_at)
+SELECT w.id,w.checker_http_config_id,'tcp',n,1,TRUE,n,CURRENT_TIMESTAMP FROM workspaces w CROSS JOIN generate_series(1,%d) n`, routes),
 	} {
 		if err := db.Exec(statement).Error; err != nil {
 			t.Fatal(err)
@@ -195,25 +205,24 @@ SELECT w.id,'current','tcp',n,1,TRUE,n,CURRENT_TIMESTAMP FROM workspaces w CROSS
 	// page holds no obsolete pointer at all. "archived" precedes "current" in
 	// the C collation and in the usual linguistic ones; the premise check
 	// below fails the fixture, not the pruning, if a collation disagrees.
-	const obsoleteKey = "archived"
-	if err := db.Exec(`UPDATE proxy_latest_statistics SET config_key=? WHERE workspace_id=1 AND proxy_id%64=0`, obsoleteKey).Error; err != nil {
+	if err := db.Exec(`UPDATE proxy_latest_statistics SET config_id=? WHERE workspace_id=? AND proxy_id%64=0`, obsoleteID, firstWorkspaceID).Error; err != nil {
 		t.Fatal(err)
 	}
 	obsoleteRows := int64(routes / 64)
 	expectedDeleted := min(int64(batch), obsoleteRows)
 	var premise struct{ Obsolete, Rows int64 }
-	if err := db.Raw(`SELECT count(*) FILTER (WHERE config_key = ?) AS obsolete, count(*) AS rows FROM (
-SELECT config_key FROM proxy_latest_statistics ORDER BY workspace_id, config_key, proxy_id, protocol_id LIMIT ?) page`, obsoleteKey, batch).Scan(&premise).Error; err != nil {
+	if err := db.Raw(`SELECT count(*) FILTER (WHERE config_id = ?) AS obsolete, count(*) AS rows FROM (
+SELECT config_id FROM proxy_latest_statistics ORDER BY workspace_id, config_id, proxy_id, protocol_id LIMIT ?) page`, obsoleteID, batch).Scan(&premise).Error; err != nil {
 		t.Fatal(err)
 	}
 	if premise.Obsolete != expectedDeleted || premise.Rows != int64(min(batch, routes*8)) {
-		t.Fatalf("fixture: the first candidate page holds %d of %d obsolete pointers in %d rows; check the collation of config_key", premise.Obsolete, expectedDeleted, premise.Rows)
+		t.Fatalf("fixture: the first candidate page holds %d of %d obsolete pointers in %d rows; check config_id ordering", premise.Obsolete, expectedDeleted, premise.Rows)
 	}
 	first := measure("obsolete-prefix", expectedDeleted)
 	// Deletion touched only obsolete pointers, and every current one remains.
 	var remaining struct{ Obsolete, Current int64 }
-	if err := db.Raw(`SELECT count(*) FILTER (WHERE config_key = ?) AS obsolete, count(*) FILTER (WHERE config_key = 'current') AS current
-FROM proxy_latest_statistics`, obsoleteKey).Scan(&remaining).Error; err != nil {
+	if err := db.Raw(`SELECT count(*) FILTER (WHERE config_id = ?) AS obsolete, count(*) FILTER (WHERE config_id <> ?) AS current
+FROM proxy_latest_statistics`, obsoleteID, obsoleteID).Scan(&remaining).Error; err != nil {
 		t.Fatal(err)
 	}
 	if remaining.Obsolete != obsoleteRows-expectedDeleted || remaining.Current != int64(routes*8)-obsoleteRows {

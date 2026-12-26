@@ -264,7 +264,7 @@ func TestRecalculateProxyReputationsExactTop20AndParityPostgres(t *testing.T) {
 			p3Signals := decodeReputationSignals(p3Overall.Signals)
 			abuseSig, _ := p3Signals["abuseipdb"].(map[string]any)
 			if abuseSig["isp"] != `Example "Quoted" \ ISP` {
-				t.Fatalf("escaped ISP corrupted in jsonb upsert: %+v", abuseSig)
+				t.Fatalf("escaped ISP corrupted in upsert: %+v", abuseSig)
 			}
 
 			// Proxy 4: max failure streak across workspaces = 4.
@@ -276,11 +276,6 @@ func TestRecalculateProxyReputationsExactTop20AndParityPostgres(t *testing.T) {
 			// Proxy 5: no stats and no AbuseIPDB -> 0 rows.
 			if _, exists := byKey[fmt.Sprintf("%d:overall", proxies[5].ID)]; exists {
 				t.Fatalf("expected no reputation row for proxy 5")
-			}
-
-			idsBefore := make(map[string]uint64, len(stored))
-			for k, row := range byKey {
-				idsBefore[k] = row.ID
 			}
 
 			// 2. Warm incremental update: insert 1 newer check on HTTP + 1 brand-new protocol (SOCKS5) on Proxy 0.
@@ -306,8 +301,8 @@ func TestRecalculateProxyReputationsExactTop20AndParityPostgres(t *testing.T) {
 			}
 			for _, row := range updated {
 				key := fmt.Sprintf("%d:%s", row.ProxyID, row.Kind)
-				if prevID, existed := idsBefore[key]; existed && row.ID != prevID {
-					t.Fatalf("existing row %s changed id %d -> %d on update", key, prevID, row.ID)
+				if _, existed := byKey[key]; !existed && key != fmt.Sprintf("%d:socks5", proxies[0].ID) {
+					t.Fatalf("unexpected new row %s after update", key)
 				}
 				if row.ProxyID == proxies[0].ID && row.Kind == "http" {
 					sig := decodeReputationSignals(row.Signals)
@@ -363,6 +358,130 @@ func TestRecalculateProxyReputationsExactTop20AndParityPostgres(t *testing.T) {
 	}
 }
 
+// Results arriving late in one bulk ingest (32 or more routes take the unnest
+// queue path) must rewind every route's rolling window, not only small batches.
+func TestBulkDelayedChecksRewindReputationWindowsPostgres(t *testing.T) {
+	db := setupProxyIngestionPostgresTest(t)
+	if err := schema.SeedDefaults(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.EnsurePostMigrateSchemas(db); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	judge := domain.Judge{FullString: "http://127.0.0.1:8080/"}
+	if err := db.Create(&judge).Error; err != nil {
+		t.Fatal(err)
+	}
+	var elite, transparent domain.AnonymityLevel
+	if err := db.First(&elite, "LOWER(name) = 'elite'").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&transparent, "LOWER(name) = 'transparent'").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	const routes = 40
+	proxies := make([]domain.Proxy, routes)
+	ids := make([]uint64, routes)
+	for i := range proxies {
+		proxies[i] = domain.Proxy{IP: fmt.Sprintf("192.0.2.%d", i+1), Port: 8080, EstimatedType: "residential"}
+	}
+	if err := db.Create(&proxies).Error; err != nil {
+		t.Fatal(err)
+	}
+	for i := range proxies {
+		ids[i] = proxies[i].ID
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	ingest := func(at time.Time, level int, alive bool) {
+		t.Helper()
+		stats := make([]domain.ProxyStatistic, routes)
+		for i, id := range ids {
+			stats[i] = domain.ProxyStatistic{
+				ProxyID: id, JudgeID: judge.ID, ProtocolID: 1, LevelID: &level, Alive: alive, ResponseTime: 100,
+				TransportProtocol: "tcp",
+				// A sub-microsecond remainder must not move the stored minimum.
+				CreatedAt: at.Add(time.Duration(i)*time.Second + 789*time.Nanosecond),
+			}
+		}
+		if err := InsertProxyStatistics(ctx, stats, 100); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refresh := func(wantMin time.Time) {
+		t.Helper()
+		jobs, err := ClaimProxyReputationRefreshes(ctx, routes*2, time.Minute)
+		if err != nil || len(jobs) != routes {
+			t.Fatalf("claimed %d jobs, want %d: %v", len(jobs), routes, err)
+		}
+		minByProxy := make(map[uint64]time.Time, routes)
+		for _, job := range jobs {
+			if job.MinCreatedAt == nil {
+				t.Fatalf("proxy %d lost min_created_at in the bulk queue path", job.ProxyID)
+			}
+			minByProxy[job.ProxyID] = job.MinCreatedAt.UTC()
+		}
+		for i, id := range ids {
+			if want := wantMin.Add(time.Duration(i) * time.Second); !minByProxy[id].Equal(want) {
+				t.Fatalf("proxy %d min_created_at = %v, want %v", id, minByProxy[id], want)
+			}
+		}
+		assertPostgresGenericParity(t, db, dedupeAndSortProxyIDs(ids), minByProxy, now.Add(time.Hour))
+		if err := RecalculateProxyReputationsForRefreshes(ctx, jobs); err != nil {
+			t.Fatal(err)
+		}
+		if err := CompleteProxyReputationRefreshes(ctx, jobs, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertStored := func(wantChecks float64, wantAnonymity string) {
+		t.Helper()
+		var rows []domain.ProxyReputation
+		if err := db.Where("kind = 'http'").Find(&rows).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != routes {
+			t.Fatalf("stored %d http reputations, want %d", len(rows), routes)
+		}
+		for _, row := range rows {
+			signals, err := domain.DecodeReputationSignals(row.Signals)
+			if err != nil {
+				t.Fatalf("proxy %d stored undecodable signals: %v", row.ProxyID, err)
+			}
+			if signals["sample_checks"] != wantChecks || signals["anonymity"] != wantAnonymity {
+				t.Fatalf("proxy %d signals = %+v, want %v checks and %s", row.ProxyID, signals, wantChecks, wantAnonymity)
+			}
+			reencoded, err := domain.EncodeReputationSignals(signals)
+			if err != nil || !reflect.DeepEqual(reencoded, row.Signals) {
+				t.Fatalf("proxy %d signals are not stored in the compact encoding: %x", row.ProxyID, row.Signals)
+			}
+		}
+	}
+
+	ingest(now, transparent.ID, true)
+	refresh(now)
+	assertStored(1, "transparent")
+
+	// A late batch must win over the newer ones queued before and after it.
+	late := now.Add(-2 * time.Hour)
+	ingest(now.Add(10*time.Minute), transparent.ID, true)
+	ingest(late, elite.ID, true)
+	ingest(now.Add(15*time.Minute), transparent.ID, true)
+	refresh(late)
+	assertStored(4, "elite")
+
+	// A request without a known time must not erase the pending minimum.
+	later := now.Add(20 * time.Minute)
+	ingest(later, transparent.ID, true)
+	if err := queueProxyReputationRefresh(db, ids); err != nil {
+		t.Fatal(err)
+	}
+	refresh(later)
+	assertStored(5, "elite")
+}
+
 func assertPostgresGenericParity(t *testing.T, db *gorm.DB, dedupedIDs []uint64, minCreatedByProxy map[uint64]time.Time, fixedNow time.Time) {
 	t.Helper()
 	pgInputs, err := loadProxyReputationInputsPostgres(db, dedupedIDs, minCreatedByProxy, fixedNow)
@@ -383,15 +502,16 @@ func assertPostgresGenericParity(t *testing.T, db *gorm.DB, dedupedIDs []uint64,
 		if a.ProxyID != b.ProxyID || a.Kind != b.Kind || a.Label != b.Label || math.Abs(float64(a.Score-b.Score)) > 1e-5 {
 			t.Fatalf("row %d mismatch:\npg:      %+v\ngeneric: %+v", i, a, b)
 		}
-		var sigA, sigB map[string]any
-		if err := json.Unmarshal(a.Signals, &sigA); err != nil {
-			t.Fatalf("unmarshal pg signals: %v", err)
+		sigA, err := domain.DecodeReputationSignals(a.Signals)
+		if err != nil {
+			t.Fatalf("decode pg signals: %v", err)
 		}
-		if err := json.Unmarshal(b.Signals, &sigB); err != nil {
-			t.Fatalf("unmarshal generic signals: %v", err)
+		sigB, err := domain.DecodeReputationSignals(b.Signals)
+		if err != nil {
+			t.Fatalf("decode generic signals: %v", err)
 		}
 		if !reflect.DeepEqual(sigA, sigB) {
-			t.Fatalf("signals mismatch for proxy=%d kind=%s:\npg:      %s\ngeneric: %s", a.ProxyID, a.Kind, a.Signals, b.Signals)
+			t.Fatalf("signals mismatch for proxy=%d kind=%s:\npg:      %+v\ngeneric: %+v", a.ProxyID, a.Kind, sigA, sigB)
 		}
 	}
 }
@@ -456,8 +576,8 @@ func TestReputationRefreshUsesExistingIndexWithoutExtraStatisticsIndexPostgres(t
 				FROM generate_series(1, 200) n`).Error; err != nil {
 				t.Fatal(err)
 			}
-			if err := db.Exec(`INSERT INTO proxy_statistics (alive, attempt, response_time, response_body, transport_protocol, check_timeout, check_retries, protocol_id, level_id, proxy_id, judge_id, created_at)
-				SELECT (c % 4 <> 0), 0, 100 + c, 'ok', 'tcp', 1000, 0, proto, 1, p, ?, ?::timestamptz - ((c - 1) * interval '12 hours')
+			if err := db.Exec(`INSERT INTO proxy_statistics (alive, attempt, response_time, response_body_id, transport_protocol, check_timeout, check_retries, protocol_id, level_id, proxy_id, judge_id, created_at)
+				SELECT (c % 4 <> 0), 0, 100 + c, NULL::integer, 'tcp', 1000, 0, proto, 1, p, ?, ?::timestamptz - ((c - 1) * interval '12 hours')
 				FROM generate_series(1, 200) p
 				CROSS JOIN generate_series(1, 2) proto
 				CROSS JOIN generate_series(1, 150) c`, judge.ID, now).Error; err != nil {
@@ -484,8 +604,8 @@ func TestReputationRefreshUsesExistingIndexWithoutExtraStatisticsIndexPostgres(t
 
 			// Insert 1 fresh check per proxy in the current month and inspect the warm delta EXPLAIN plan.
 			freshAt := now.Add(5 * time.Minute)
-			if err := db.Exec(`INSERT INTO proxy_statistics (alive, attempt, response_time, response_body, transport_protocol, check_timeout, check_retries, protocol_id, level_id, proxy_id, judge_id, created_at)
-				SELECT TRUE, 0, 95, 'ok', 'tcp', 1000, 0, 1, 1, p, ?, ?
+			if err := db.Exec(`INSERT INTO proxy_statistics (alive, attempt, response_time, response_body_id, transport_protocol, check_timeout, check_retries, protocol_id, level_id, proxy_id, judge_id, created_at)
+				SELECT TRUE, 0, 95, NULL::integer, 'tcp', 1000, 0, 1, 1, p, ?, ?
 				FROM generate_series(1, 50) p`, judge.ID, freshAt).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -537,7 +657,7 @@ func TestUpsertProxyReputationsMissingUniqueIndexFallbackPostgres(t *testing.T) 
 	}
 
 	// Case 1: Unique index dropped, no duplicates -> 42P10 triggers EnsureProxyReputationIndex and retries cleanly.
-	if err := db.Exec(`DROP INDEX IF EXISTS idx_proxy_reputation_proxy_kind`).Error; err != nil {
+	if err := db.Exec(`ALTER TABLE proxy_reputations DROP CONSTRAINT proxy_reputations_pkey`).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := RecalculateProxyReputations(context.Background(), []uint64{proxy.ID}); err != nil {
@@ -553,8 +673,8 @@ func TestUpsertProxyReputationsMissingUniqueIndexFallbackPostgres(t *testing.T) 
 	if err := db.Exec(`DROP INDEX IF EXISTS idx_proxy_reputation_proxy_kind`).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`INSERT INTO proxy_reputations (proxy_id, kind, score, label, signals, calculated_at, updated_at)
-		SELECT proxy_id, kind, score, label, signals, calculated_at, updated_at FROM proxy_reputations WHERE proxy_id = ?`, proxy.ID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO proxy_reputations (proxy_id, kind, score, label, signals, calculated_at)
+		SELECT proxy_id, kind, score, label, signals, calculated_at FROM proxy_reputations WHERE proxy_id = ?`, proxy.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := RecalculateProxyReputations(context.Background(), []uint64{proxy.ID}); err != nil {
@@ -829,9 +949,9 @@ func TestRecalculateProxyReputationsPrunesExpiredWindowChecksPostgres(t *testing
 				FROM generate_series(1, 500) n`).Error; err != nil {
 				t.Fatal(err)
 			}
-			if err := db.Exec(`INSERT INTO proxy_latest_statistics (workspace_id, config_key, transport_protocol, proxy_id, protocol_id, alive, statistic_id, response_time, attempt, judge_id, checked_at, created_at, updated_at)
-				SELECT 0, '', 'tcp', 1000 + n, 1, TRUE, 100000 + n, 100, 0, ?, ?, ?, ?
-				FROM generate_series(1, 500) n`, judge.ID, now, now, now).Error; err != nil {
+			if err := db.Exec(`INSERT INTO proxy_latest_statistics (workspace_id, config_id, transport_protocol, proxy_id, protocol_id, alive, statistic_id, response_time, attempt, judge_id, checked_at)
+				SELECT 0, 0, 'tcp', 1000 + n, 1, TRUE, 100000 + n, 100, 0, ?, ?
+				FROM generate_series(1, 500) n`, judge.ID, now).Error; err != nil {
 				t.Fatal(err)
 			}
 			if err := testdb.AnalyzeSchema(db); err != nil {
@@ -1030,8 +1150,8 @@ FROM generate_series(1, ?::bigint) n`, []any{sc.totalProxies}},
 				{`INSERT INTO user_proxies (workspace_id, proxy_id, state, consecutive_failures)
 SELECT ?, n, 'active', (n % 6)
 FROM generate_series(1, ?::bigint) n`, []any{ws.ID, sc.totalProxies}},
-				{`INSERT INTO proxy_statistics (alive, attempt, response_time, response_body, transport_protocol, check_timeout, check_retries, protocol_id, level_id, proxy_id, judge_id, created_at)
-SELECT (c % 5 <> 0), 0, 50 + ((p + c) % 800), repeat('x', 64), 'tcp', 1000, 0,
+				{`INSERT INTO proxy_statistics (alive, attempt, response_time, response_body_id, transport_protocol, check_timeout, check_retries, protocol_id, level_id, proxy_id, judge_id, created_at)
+SELECT (c % 5 <> 0), 0, 50 + ((p + c) % 800), NULL::integer, 'tcp', 1000, 0,
        proto, CASE WHEN (c % 5 <> 0) THEN 1 + ((p + c) % 3) ELSE NULL END,
        p, ?, ?::timestamptz - ((c - 1) * interval '90 minutes')
 FROM generate_series(1, ?::bigint) p
@@ -1070,8 +1190,8 @@ CROSS JOIN generate_series(1, ?::int) c`, []any{judge.ID, now, sc.totalProxies, 
 
 			for r := 0; r < rounds; r++ {
 				freshAt := now.Add(time.Duration(r+1) * time.Minute)
-				if err := db.Exec(`INSERT INTO proxy_statistics (alive, attempt, response_time, response_body, transport_protocol, check_timeout, check_retries, protocol_id, level_id, proxy_id, judge_id, created_at)
-SELECT TRUE, 0, 120, repeat('x', 64), 'tcp', 1000, 0, proto, 1, p, ?, ?
+				if err := db.Exec(`INSERT INTO proxy_statistics (alive, attempt, response_time, response_body_id, transport_protocol, check_timeout, check_retries, protocol_id, level_id, proxy_id, judge_id, created_at)
+SELECT TRUE, 0, 120, NULL::integer, 'tcp', 1000, 0, proto, 1, p, ?, ?
 FROM generate_series(1, ?::bigint) p
 CROSS JOIN generate_series(1, ?::int) proto`, judge.ID, freshAt, sc.batchSize, sc.protocols).Error; err != nil {
 					t.Fatal(err)
@@ -1094,8 +1214,8 @@ CROSS JOIN generate_series(1, ?::int) proto`, judge.ID, freshAt, sc.batchSize, s
 			e2eTimes := make([]time.Duration, 0, 3)
 			for r := 0; r < 3; r++ {
 				freshAt := now.Add(time.Duration(rounds+r+1) * time.Minute)
-				if err := db.Exec(`INSERT INTO proxy_statistics (alive, attempt, response_time, response_body, transport_protocol, check_timeout, check_retries, protocol_id, level_id, proxy_id, judge_id, created_at)
-SELECT TRUE, 0, 120, repeat('x', 64), 'tcp', 1000, 0, proto, 1, p, ?, ?
+				if err := db.Exec(`INSERT INTO proxy_statistics (alive, attempt, response_time, response_body_id, transport_protocol, check_timeout, check_retries, protocol_id, level_id, proxy_id, judge_id, created_at)
+SELECT TRUE, 0, 120, NULL::integer, 'tcp', 1000, 0, proto, 1, p, ?, ?
 FROM generate_series(1, ?::bigint) p
 CROSS JOIN generate_series(1, ?::int) proto`, judge.ID, freshAt, sc.batchSize, sc.protocols).Error; err != nil {
 					t.Fatal(err)
@@ -1165,8 +1285,12 @@ SELECT n, '192.0.2.' || (1 + (n % 250)), ('192.0.2.' || (1 + (n % 250)))::inet, 
 FROM generate_series(1, ?::bigint) n`, totalProxies).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`INSERT INTO proxy_statistics (alive, attempt, response_time, response_body, transport_protocol, check_timeout, check_retries, protocol_id, level_id, proxy_id, judge_id, created_at)
-SELECT (c % 5 <> 0), 0, 100 + (c % 500), repeat('body', 24), 'tcp', 1000, 0,
+	body := strings.Repeat("body", 24)
+	if err := db.Create(&domain.ProxyResponseBody{BodyHash: domain.HashResponseBody(body), Body: domain.EncodeResponseBody(body), LastSeenAt: now}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO proxy_statistics (alive, attempt, response_time, response_body_id, transport_protocol, check_timeout, check_retries, protocol_id, level_id, proxy_id, judge_id, created_at)
+SELECT (c % 5 <> 0), 0, 100 + (c % 500), (SELECT id FROM proxy_response_bodies LIMIT 1), 'tcp', 1000, 0,
        1 + (c % 2), 1, p, ?, ?::timestamptz - interval '8 days' - ((c - 1) * interval '10 minutes')
 FROM generate_series(1, ?::bigint) p
 CROSS JOIN generate_series(1, ?::int) c`, judge.ID, now, totalProxies, checksPerProxy).Error; err != nil {
@@ -1201,8 +1325,8 @@ CROSS JOIN generate_series(1, ?::int) c`, judge.ID, now, totalProxies, checksPer
 	for r := 0; r < 5; r++ {
 		ts := now.Add(time.Duration(r) * time.Minute)
 		d, w := measureWAL(func() error {
-			return db.Exec(`INSERT INTO proxy_statistics (alive, attempt, response_time, response_body, transport_protocol, check_timeout, check_retries, protocol_id, level_id, proxy_id, judge_id, created_at)
-SELECT TRUE, 0, 120, repeat('body', 24), 'tcp', 1000, 0, 1 + (n % 2), 1, 1 + (n % ?), ?, ?
+			return db.Exec(`INSERT INTO proxy_statistics (alive, attempt, response_time, response_body_id, transport_protocol, check_timeout, check_retries, protocol_id, level_id, proxy_id, judge_id, created_at)
+SELECT TRUE, 0, 120, (SELECT id FROM proxy_response_bodies LIMIT 1), 'tcp', 1000, 0, 1 + (n % 2), 1, 1 + (n % ?), ?, ?
 FROM generate_series(1, 5000) n`, totalProxies, judge.ID, ts).Error
 		})
 		insertDurs = append(insertDurs, d)

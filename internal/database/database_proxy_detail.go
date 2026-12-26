@@ -57,9 +57,20 @@ func GetProxyDetail(workspaceID uint, proxyId uint64) (*dto.ProxyDetail, error) 
 		alive = &value
 		latestCheck = &current[0].CheckedAt
 		var stat domain.ProxyStatistic
-		if err := pg.DB.Preload("Protocol").Preload("Level").Preload("Judge").Where("id = ? AND created_at = ?", current[0].StatisticID, current[0].CheckedAt).First(&stat).Error; err == nil {
+		if err := pg.DB.Preload("Protocol").Preload("Level").Preload("Judge").Where("created_at = ? AND id = ?", current[0].CheckedAt, current[0].StatisticID).First(&stat).Error; err == nil {
+			statsSlice := []domain.ProxyStatistic{stat}
+			if hydrateErr := evidence.HydrateProxyStatistics(pg.DB, statsSlice); hydrateErr != nil {
+				return nil, hydrateErr
+			}
+			stat = statsSlice[0]
+			configKey := ""
+			if current[0].ConfigID > 0 {
+				if configs, cfgErr := evidence.LoadCheckerConfigMapByIDs(pg.DB, []int32{current[0].ConfigID}); cfgErr == nil {
+					configKey = configs[current[0].ConfigID].ConfigKey
+				}
+			}
 			mapped := mapProxyStatistic(&stat)
-			mapped.Alive, mapped.ConfigKey, mapped.Current = current[0].Alive, current[0].ConfigKey, true
+			mapped.Alive, mapped.ConfigKey, mapped.Current = current[0].Alive, configKey, true
 			latestStat = &mapped
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, err
@@ -87,7 +98,7 @@ func GetProxyDetail(workspaceID uint, proxyId uint64) (*dto.ProxyDetail, error) 
 		var cached domain.IPGeolocationLookup
 		if err := pg.DB.Where("ip = ? AND checked_at IS NOT NULL", proxy.GetIPAddress()).First(&cached).Error; err == nil {
 			var result ipgeolocation.Result
-			if json.Unmarshal([]byte(cached.Payload), &result) == nil {
+			if json.Unmarshal([]byte(domain.DecompressJSONText(cached.Payload)), &result) == nil {
 				detail.IPGeolocation = &dto.IPGeolocationInfo{Result: result, CheckedAt: cached.CheckedAt, ExpiresAt: cached.ExpiresAt, Fresh: freshIPGeolocation(cached, cfg, time.Now().UTC())}
 			}
 		}
@@ -180,7 +191,10 @@ func GetProxyStatistics(workspaceID uint, proxyId uint64, limit int) ([]dto.Prox
 	if err := query.Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	keys, err := currentStatisticConfigKeys(pg.DB, workspaceID, proxyId)
+	if err := evidence.HydrateProxyStatistics(pg.DB, rows); err != nil {
+		return nil, err
+	}
+	_, keys, err := currentStatisticConfigKeys(pg.DB, workspaceID, proxyId)
 	if err != nil {
 		return nil, err
 	}
@@ -188,8 +202,8 @@ func GetProxyStatistics(workspaceID uint, proxyId uint64, limit int) ([]dto.Prox
 }
 
 type proxyStatisticBodyRow struct {
-	ResponseBody string
-	Regex        sql.NullString
+	ResponseBodyRaw []byte         `gorm:"column:response_body_raw"`
+	Regex           sql.NullString `gorm:"column:regex"`
 }
 
 func GetProxyStatisticResponseBody(workspaceID uint, proxyId uint64, statisticId uint64) (dto.ProxyStatisticDetail, error) {
@@ -199,12 +213,15 @@ func GetProxyStatisticResponseBody(workspaceID uint, proxyId uint64, statisticId
 
 	var row proxyStatisticBodyRow
 	query := pg.DB.Table("proxy_statistics").
-		Select("proxy_statistics.response_body", "user_judges.regex").
+		Select("prb.body AS response_body_raw", "user_judges.regex AS regex").
 		Joins("JOIN user_proxies up ON up.proxy_id = proxy_statistics.proxy_id").
+		Joins("LEFT JOIN proxy_response_bodies prb ON prb.id = proxy_statistics.response_body_id").
 		Joins("LEFT JOIN user_judges ON user_judges.judge_id = proxy_statistics.judge_id AND user_judges.workspace_id = up.workspace_id").
 		Where("proxy_statistics.id = ? AND proxy_statistics.proxy_id = ? AND up.workspace_id = ?", statisticId, proxyId, workspaceID).
 		Session(&gorm.Session{})
-	err := filterWorkspaceStatisticEvidence(query, workspaceID).First(&row).Error
+	err := filterWorkspaceStatisticEvidence(query, workspaceID).
+		Order("proxy_statistics.created_at DESC, proxy_statistics.id DESC").
+		Take(&row).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return dto.ProxyStatisticDetail{}, gorm.ErrRecordNotFound
@@ -218,7 +235,7 @@ func GetProxyStatisticResponseBody(workspaceID uint, proxyId uint64, statisticId
 	}
 
 	return dto.ProxyStatisticDetail{
-		ResponseBody: row.ResponseBody,
+		ResponseBody: domain.DecodeResponseBody(row.ResponseBodyRaw),
 		Regex:        regex,
 	}, nil
 }

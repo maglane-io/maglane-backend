@@ -61,7 +61,7 @@ func loadDashboardInventorySummary(db *gorm.DB, workspaceID uint) (dashboardInve
 		SELECT ufi.proxy_id, ufi.host, ufi.port, ufi.reputation_score, ufi.reputation_label,
 			ufi.alive, ufi.health_overall IS NOT NULL AS checked,
 			ufi.alive_http, ufi.alive_https, ufi.alive_socks4, ufi.alive_socks5,
-			CASE WHEN ufi.country_key IN ('n/a', 'unknown', 'unk') THEN 'Unknown' ELSE ufi.country END AS country
+			CASE WHEN LOWER(ufi.country) IN ('n/a', 'unknown', 'unk') THEN 'Unknown' ELSE ufi.country END AS country
 		FROM user_proxy_filter_indexes ufi
 		WHERE ufi.workspace_id = ? AND ufi.state = ?
 	), tallies AS MATERIALIZED (

@@ -5,7 +5,7 @@ import "time"
 // ProxyReputationWindow stores the bounded latest-20 check samples per protocol
 // for a route together with the newest statistic watermark already folded into
 // the window. Subsequent reputation refreshes scan only newly arrived checks
-// using proxy_statistics' existing (proxy_id, created_at DESC, id DESC) index
+// using proxy_statistics' existing (proxy_id, created_at DESC) index
 // without adding an index to proxy_statistics.
 type ProxyReputationWindow struct {
 	ProxyID            uint64    `gorm:"primaryKey;autoIncrement:false"`
