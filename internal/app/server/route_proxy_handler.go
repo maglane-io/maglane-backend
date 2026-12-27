@@ -732,8 +732,10 @@ func deleteProxies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Never guess the scope: a missing or misspelled one must not delete everything.
 	if settings.Scope != "all" && settings.Scope != "selected" {
-		settings.Scope = "all"
+		writeError(w, `scope must be "all" or "selected"`, http.StatusBadRequest)
+		return
 	}
 
 	deleted, orphaned, deleteErr := database.DeleteProxiesWithSettings(workspaceID, settings)
