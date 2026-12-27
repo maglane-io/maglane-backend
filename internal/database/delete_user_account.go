@@ -9,6 +9,7 @@ import (
 	"maglane/internal/platform/pg"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var ErrWorkspaceOwnershipTransferRequired = errors.New("workspace ownership must be transferred before deleting the account")
@@ -51,6 +52,9 @@ func DeleteUserAccountWithResult(ctx context.Context, userID uint) (DeleteUserAc
 
 	var result DeleteUserAccountResult
 	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := lockMemberWorkspaces(tx, userID); err != nil {
+			return err
+		}
 		if err := validateUserAccountDeletion(tx, userID); err != nil {
 			return err
 		}
@@ -127,6 +131,34 @@ func DeleteUserAccount(ctx context.Context, userID uint) ([]domain.Proxy, []doma
 		return nil, nil, err
 	}
 	return result.InactiveProxies, result.OrphanedScrapeSites, nil
+}
+
+// lockMemberWorkspaces serializes the deletion with owner changes in every
+// workspace of the user, in ID order like the other multi-workspace locks.
+// Personal workspaces may be deleted, which needs the full lock. Shared ones
+// take the weaker lock, so a long deletion does not block foreign-key checks
+// for their other members.
+func lockMemberWorkspaces(tx *gorm.DB, userID uint) error {
+	if !tx.Migrator().HasTable(&domain.WorkspaceMembership{}) {
+		return nil
+	}
+	var workspaces []domain.Workspace
+	if err := tx.Select("id", "personal").
+		Where("id IN (SELECT workspace_id FROM workspace_memberships WHERE user_id = ?)", userID).
+		Order("id").Find(&workspaces).Error; err != nil {
+		return err
+	}
+	for _, workspace := range workspaces {
+		strength := "NO KEY UPDATE"
+		if workspace.Personal {
+			strength = "UPDATE"
+		}
+		if err := tx.Clauses(clause.Locking{Strength: strength}).Select("id").
+			Where("id = ?", workspace.ID).Find(&domain.Workspace{}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func validateUserAccountDeletion(tx *gorm.DB, userID uint) error {

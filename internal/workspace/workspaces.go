@@ -371,6 +371,16 @@ func AddWorkspaceMember(workspaceID uint, email, role string, billingAdmin bool)
 	return dto.WorkspaceMember{UserID: user.ID, Email: user.Email, Role: membership.Role, BillingAdmin: membership.BillingAdmin, JoinedAt: membership.CreatedAt}, nil
 }
 
+// lockWorkspaceMembers serializes owner changes in one workspace, so that two
+// of them cannot both count the other owner and leave none. Take it before
+// reading any membership. NO KEY UPDATE does not block foreign-key checks.
+func lockWorkspaceMembers(tx *gorm.DB, workspaceID uint) (domain.Workspace, error) {
+	var workspace domain.Workspace
+	err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).
+		Select("id", "personal").First(&workspace, workspaceID).Error
+	return workspace, err
+}
+
 func UpdateWorkspaceMember(workspaceID, memberUserID uint, role string, billingAdmin bool) error {
 	role = strings.ToLower(strings.TrimSpace(role))
 	updated := domain.WorkspaceMembership{Role: role, BillingAdmin: billingAdmin}
@@ -378,6 +388,9 @@ func UpdateWorkspaceMember(workspaceID, memberUserID uint, role string, billingA
 		return err
 	}
 	return pg.DB.Transaction(func(tx *gorm.DB) error {
+		if _, err := lockWorkspaceMembers(tx, workspaceID); err != nil {
+			return err
+		}
 		var existing domain.WorkspaceMembership
 		if err := tx.Where("workspace_id = ? AND user_id = ?", workspaceID, memberUserID).First(&existing).Error; err != nil {
 			return err
@@ -397,8 +410,8 @@ func UpdateWorkspaceMember(workspaceID, memberUserID uint, role string, billingA
 
 func RemoveWorkspaceMember(workspaceID, memberUserID uint) error {
 	return pg.DB.Transaction(func(tx *gorm.DB) error {
-		var workspace domain.Workspace
-		if err := tx.Select("id", "personal").First(&workspace, workspaceID).Error; err != nil {
+		workspace, err := lockWorkspaceMembers(tx, workspaceID)
+		if err != nil {
 			return err
 		}
 		var membership domain.WorkspaceMembership
