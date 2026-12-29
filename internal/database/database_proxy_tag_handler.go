@@ -3,6 +3,7 @@ package database
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	"maglane/internal/api/dto"
@@ -303,26 +304,29 @@ func loadProxyTagsByProxyID(workspaceID uint, proxyIDs []uint64) (map[uint64][]d
 		return result, nil
 	}
 
-	var rows []struct {
-		ProxyID uint64 `gorm:"column:proxy_id"`
-		ID      uint64 `gorm:"column:id"`
-		Name    string `gorm:"column:name"`
-		Color   string `gorm:"column:color"`
-	}
-	err := pg.DB.Table("proxy_tag_assignments pta").
-		Select("pta.proxy_id, pt.id, pt.name, pt.color").
-		Joins("JOIN proxy_tags pt ON pt.id = pta.proxy_tag_id AND pt.workspace_id = pta.workspace_id").
-		Where("pta.workspace_id = ? AND pta.proxy_id IN ?", workspaceID, proxyIDs).
-		Order("pta.proxy_id ASC, pt.name_key ASC, pt.id ASC").
-		Scan(&rows).Error
-	if err != nil {
-		return nil, err
-	}
+	// A source search asks for the tags of every candidate route at once.
+	for chunk := range slices.Chunk(proxyIDs, pg.DeleteChunkSize) {
+		var rows []struct {
+			ProxyID uint64 `gorm:"column:proxy_id"`
+			ID      uint64 `gorm:"column:id"`
+			Name    string `gorm:"column:name"`
+			Color   string `gorm:"column:color"`
+		}
+		err := pg.DB.Table("proxy_tag_assignments pta").
+			Select("pta.proxy_id, pt.id, pt.name, pt.color").
+			Joins("JOIN proxy_tags pt ON pt.id = pta.proxy_tag_id AND pt.workspace_id = pta.workspace_id").
+			Where("pta.workspace_id = ? AND pta.proxy_id IN ?", workspaceID, chunk).
+			Order("pta.proxy_id ASC, pt.name_key ASC, pt.id ASC").
+			Scan(&rows).Error
+		if err != nil {
+			return nil, err
+		}
 
-	for _, row := range rows {
-		result[row.ProxyID] = append(result[row.ProxyID], dto.ProxyTag{
-			ID: row.ID, Name: row.Name, Color: row.Color,
-		})
+		for _, row := range rows {
+			result[row.ProxyID] = append(result[row.ProxyID], dto.ProxyTag{
+				ID: row.ID, Name: row.Name, Color: row.Color,
+			})
+		}
 	}
 	return result, nil
 }

@@ -153,7 +153,7 @@ func (running *Runtime) setup(ctx context.Context) error {
 		return err
 	}
 	if cleanupErr != nil {
-		log.Error("auto-pause cleanup failed", "error", cleanupErr)
+		log.Error("auto-pause cleanup failed", "managed_proxies_paused", pausedForFailure, "error", cleanupErr)
 	} else if pausedForFailure > 0 {
 		log.Info(
 			"Auto-pause cleanup completed",
@@ -161,15 +161,16 @@ func (running *Runtime) setup(ctx context.Context) error {
 			"inactive_routes", len(inactiveProxies),
 			"refreshed_routes", len(refreshProxies),
 		)
-		if len(refreshProxies) > 0 {
-			if err := proxyqueue.PublicProxyQueue.AddToQueue(refreshProxies); err != nil {
-				log.Warn("failed to refresh auto-paused route payloads", "error", err)
-			}
+	}
+	// Batches committed before an error still changed the queue.
+	if len(refreshProxies) > 0 {
+		if err := proxyqueue.PublicProxyQueue.AddToQueue(refreshProxies); err != nil {
+			log.Warn("failed to refresh auto-paused route payloads", "error", err)
 		}
-		if len(inactiveProxies) > 0 {
-			if err := proxyqueue.PublicProxyQueue.RemoveFromQueue(inactiveProxies); err != nil {
-				log.Warn("failed to remove inactive routes from queue", "error", err)
-			}
+	}
+	if len(inactiveProxies) > 0 {
+		if err := proxyqueue.PublicProxyQueue.RemoveFromQueue(inactiveProxies); err != nil {
+			log.Warn("failed to remove inactive routes from queue", "error", err)
 		}
 	}
 
@@ -178,7 +179,7 @@ func (running *Runtime) setup(ctx context.Context) error {
 		return err
 	}
 	if limitCleanupErr != nil {
-		log.Error("workspace capacity cleanup failed", "error", limitCleanupErr)
+		log.Error("workspace capacity cleanup failed", "managed_proxies_paused", capacityPaused, "error", limitCleanupErr)
 	} else if capacityPaused > 0 {
 		log.Info(
 			"Workspace capacity cleanup completed",
@@ -186,15 +187,15 @@ func (running *Runtime) setup(ctx context.Context) error {
 			"inactive_routes", len(capacityInactiveProxies),
 			"refreshed_routes", len(capacityRefreshProxies),
 		)
-		if len(capacityRefreshProxies) > 0 {
-			if err := proxyqueue.PublicProxyQueue.AddToQueue(capacityRefreshProxies); err != nil {
-				log.Warn("failed to refresh capacity-paused route payloads", "error", err)
-			}
+	}
+	if len(capacityRefreshProxies) > 0 {
+		if err := proxyqueue.PublicProxyQueue.AddToQueue(capacityRefreshProxies); err != nil {
+			log.Warn("failed to refresh capacity-paused route payloads", "error", err)
 		}
-		if len(capacityInactiveProxies) > 0 {
-			if err := proxyqueue.PublicProxyQueue.RemoveFromQueue(capacityInactiveProxies); err != nil {
-				log.Warn("failed to remove capacity-paused routes from queue", "error", err)
-			}
+	}
+	if len(capacityInactiveProxies) > 0 {
+		if err := proxyqueue.PublicProxyQueue.RemoveFromQueue(capacityInactiveProxies); err != nil {
+			log.Warn("failed to remove capacity-paused routes from queue", "error", err)
 		}
 	}
 
