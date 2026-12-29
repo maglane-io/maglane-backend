@@ -113,9 +113,14 @@ func (s *Store) ValidateTargetWorkspace(ctx context.Context, workspaceID uint, a
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	return validateTargetWorkspace(db.WithContext(ctx), workspaceID, autoTagIDs)
+}
 
+// validateTargetWorkspace runs ValidateTargetWorkspace's checks on db, which
+// may be a transaction that holds the workspace row lock.
+func validateTargetWorkspace(db *gorm.DB, workspaceID uint, autoTagIDs []uint64) error {
 	var workspaceCount int64
-	if err := db.WithContext(ctx).Model(&domain.Workspace{}).Where("id = ?", workspaceID).Count(&workspaceCount).Error; err != nil {
+	if err := db.Model(&domain.Workspace{}).Where("id = ?", workspaceID).Count(&workspaceCount).Error; err != nil {
 		return fmt.Errorf("searxng: check target workspace: %w", err)
 	}
 	if workspaceCount == 0 {
@@ -123,7 +128,7 @@ func (s *Store) ValidateTargetWorkspace(ctx context.Context, workspaceID uint, a
 	}
 
 	var memberCount int64
-	if err := db.WithContext(ctx).
+	if err := db.
 		Table("workspace_memberships wm").
 		Joins("JOIN users u ON u.id = wm.user_id").
 		Where("wm.workspace_id = ?", workspaceID).
@@ -135,7 +140,7 @@ func (s *Store) ValidateTargetWorkspace(ctx context.Context, workspaceID uint, a
 	}
 
 	var nonAdminMembers int64
-	if err := db.WithContext(ctx).
+	if err := db.
 		Table("workspace_memberships wm").
 		Joins("JOIN users u ON u.id = wm.user_id").
 		Where("wm.workspace_id = ? AND LOWER(TRIM(u.role)) <> ?", workspaceID, "admin").
@@ -148,7 +153,7 @@ func (s *Store) ValidateTargetWorkspace(ctx context.Context, workspaceID uint, a
 
 	if db.Migrator().HasTable(&domain.WorkspaceInvitation{}) {
 		var nonAdminInvitations int64
-		if err := db.WithContext(ctx).
+		if err := db.
 			Table("workspace_invitations wi").
 			Joins("JOIN users u ON u.id = wi.invitee_user_id").
 			Where("wi.workspace_id = ? AND wi.expires_at > ? AND LOWER(TRIM(u.role)) <> ?", workspaceID, time.Now().UTC(), "admin").
@@ -163,7 +168,7 @@ func (s *Store) ValidateTargetWorkspace(ctx context.Context, workspaceID uint, a
 	if len(autoTagIDs) > 0 {
 		unique := dedupeUint64(autoTagIDs)
 		var tagCount int64
-		if err := db.WithContext(ctx).
+		if err := db.
 			Model(&domain.ProxyTag{}).
 			Where("workspace_id = ? AND id IN ?", workspaceID, unique).
 			Count(&tagCount).Error; err != nil {

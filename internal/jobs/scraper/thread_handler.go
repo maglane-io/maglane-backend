@@ -56,6 +56,7 @@ type scrapedHTMLJob struct {
 	site        domain.ScrapeSite
 	html        string
 	mode        string
+	publicOnly  bool // fetched under the strict public policy
 	attemptedAt time.Time
 }
 
@@ -236,11 +237,21 @@ func (d *Dispatcher) scrapeSite(ctx context.Context, job *sitequeue.ScrapeSiteJo
 		return true
 	}
 	if len(subscriptions) == 0 || config.IsWebsiteBlocked(site.URL) {
-		if err := sitequeue.PublicScrapeSiteQueue.RemoveFromQueue([]domain.ScrapeSite{site}); err != nil {
+		removed, err := sitequeue.PublicScrapeSiteQueue.RemoveUnusedScrapeSite(*job)
+		if err != nil {
 			log.Error("remove unused scrape source", "err", err)
 		}
-		// Caller must not recreate the removed queue member.
-		return false
+		if err != nil || removed {
+			// Caller must not recreate the removed queue member.
+			return false
+		}
+		// The source was published again after this claim. Hand it back due now,
+		// without the progress of the subscriptions that ended.
+		job.Schedule = sitequeue.ScrapeSchedule{
+			RetryAfterMS:    job.Schedule.RetryAfterMS,
+			DeferredUntilMS: time.Now().UnixMilli(),
+		}
+		return true
 	}
 	job.Schedule.DeferredUntilMS = 0
 	job.Schedule.DeferredReason = ""
@@ -342,7 +353,7 @@ func (d *Dispatcher) scrapeSite(ctx context.Context, job *sitequeue.ScrapeSiteJo
 			}
 			continue
 		}
-		if err := enqueueScrapedHTML(ctx, group, html, mode, attemptedAt); err != nil {
+		if err := enqueueScrapedHTML(ctx, group, html, mode, strictModes[mode], attemptedAt); err != nil {
 			break
 		}
 		job.Schedule.Modes[mode] = sitequeue.ScrapeModeSchedule{NextAttemptMS: time.Now().Add(modeInterval).UnixMilli()}
@@ -534,7 +545,9 @@ func processScrapedHTMLJob(job scrapedHTMLJob) {
 	}
 	workspaces := job.site.Workspaces
 	job.site.Workspaces = nil
-	publicOnly := false
+	// The managed subscriber that made the fetch strict need not have been due
+	// for it, so it can be missing from the job's workspaces.
+	publicOnly := job.publicOnly
 	for _, workspace := range workspaces {
 		if allowed[workspace.ID] {
 			job.site.Workspaces = append(job.site.Workspaces, workspace)
@@ -547,10 +560,10 @@ func processScrapedHTMLJob(job scrapedHTMLJob) {
 	count, resultErr = handleScrapedHTML(job.site, job.html, job.mode, publicOnly)
 }
 
-func enqueueScrapedHTML(ctx context.Context, site domain.ScrapeSite, html, mode string, attemptedAt time.Time) error {
+func enqueueScrapedHTML(ctx context.Context, site domain.ScrapeSite, html, mode string, publicOnly bool, attemptedAt time.Time) error {
 	job := scrapedHTMLJob{
 		site: site,
-		html: html, mode: mode, attemptedAt: attemptedAt,
+		html: html, mode: mode, publicOnly: publicOnly, attemptedAt: attemptedAt,
 	}
 
 	select {

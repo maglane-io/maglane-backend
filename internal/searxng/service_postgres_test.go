@@ -2,6 +2,7 @@ package searxng
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -166,5 +167,86 @@ func TestServiceEndToEndPostgresAndRedisQueue(t *testing.T) {
 	var orphanSites int64
 	if err := db.Model(&domain.ScrapeSite{}).Where("id = ?", sub.ScrapeSiteID).Count(&orphanSites).Error; err != nil || orphanSites != 0 {
 		t.Fatalf("orphan scrape site was not deleted: count=%d err=%v", orphanSites, err)
+	}
+}
+
+// An invitation that is still uncommitted when the run subscribes its results
+// must be waited for: its foreign key holds the workspace row.
+func TestServiceRunNow_WaitsForAnUncommittedInvitationPostgres(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_NETWORK_EGRESS", "false")
+	db := testdb.OpenPostgres(t)
+	prevDB := pg.DB
+	pg.DB = db
+	t.Cleanup(func() { pg.DB = prevDB })
+	mr := miniredis.RunT(t)
+	redisClient := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = redisClient.Close() })
+	prevQueue := sitequeue.PublicScrapeSiteQueue
+	sitequeue.PublicScrapeSiteQueue = *sitequeue.NewRedisScrapeSiteQueue(redisClient, nil)
+	t.Cleanup(func() { sitequeue.PublicScrapeSiteQueue = prevQueue })
+
+	_, ws := seedUserAndWorkspace(t, db, "race-admin@example.test", "admin", "Race Discovery")
+	regular, _ := seedUserAndWorkspace(t, db, "race-user@example.test", "user", "Race Regular")
+
+	inviteTx := db.Begin()
+	if inviteTx.Error != nil {
+		t.Fatal(inviteTx.Error)
+	}
+	defer inviteTx.Rollback()
+	var invitePID int
+	if err := inviteTx.Raw("SELECT pg_backend_pid()").Scan(&invitePID).Error; err != nil {
+		t.Fatal(err)
+	}
+	cfg := defaultTestConfig(ws.ID)
+	svc := NewService(db, ServiceOptions{
+		Client: singleResultClient(func() {
+			if err := inviteTx.Create(&domain.WorkspaceInvitation{
+				WorkspaceID: ws.ID, InviteeUserID: regular.ID, InviterEmail: "race-admin@example.test",
+				Role: domain.WorkspaceRoleViewer, ExpiresAt: time.Now().UTC().Add(time.Hour),
+			}).Error; err != nil {
+				t.Errorf("create invitation: %v", err)
+			}
+		}),
+		Expander:    noopExpander{},
+		Prober:      acceptAllProber{},
+		ConfigFunc:  func() config.SearXNGPluginConfig { return cfg },
+		RunWithLock: immediateLock,
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.RunNow(context.Background())
+		done <- err
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var blocked int64
+		if err := db.Raw("SELECT count(*) FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid))", invitePID).Scan(&blocked).Error; err != nil {
+			t.Fatal(err)
+		}
+		if blocked > 0 {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("run finished (%v) without waiting for the uncommitted invitation", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("run neither finished nor waited for the invitation")
+		}
+	}
+	if err := inviteTx.Commit().Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ErrTargetWorkspaceNotAdmin) {
+		t.Fatalf("RunNow = %v, want ErrTargetWorkspaceNotAdmin", err)
+	}
+	var subscriptions int64
+	if err := db.Model(&domain.WorkspaceScrapeSite{}).Where("workspace_id = ?", ws.ID).Count(&subscriptions).Error; err != nil || subscriptions != 0 {
+		t.Fatalf("subscriptions = %d (err %v), want 0", subscriptions, err)
+	}
+	if queued, err := sitequeue.PublicScrapeSiteQueue.GetScrapeSiteCount(); err != nil || queued != 0 {
+		t.Fatalf("queued sources = %d (err %v), want 0", queued, err)
 	}
 }
