@@ -82,7 +82,9 @@ func (running *Runtime) setup(ctx context.Context) error {
 	if redisClient, err := support.GetRedisClient(); err != nil {
 		log.Warn("Redis synchronization disabled", "error", err)
 	} else {
-		config.EnableRedisSynchronization(ctx, redisClient)
+		if err := config.EnableRedisSynchronization(ctx, redisClient); err != nil {
+			log.Error("Shared configuration not loaded; using the local settings file for now", "error", err)
+		}
 		judges.EnableRedisSynchronization(ctx, redisClient)
 		geolite.EnableRedisDistribution(ctx, redisClient)
 	}
@@ -285,7 +287,9 @@ func startCheckPacing(ctx context.Context, running *Runtime) {
 		Load:       database.LoadWorkspaceAllowances,
 		FlushUsage: database.FlushWorkspaceCheckUsage,
 	})
-	convertLegacyCadence(ctx)
+	if err := convertLegacyCadence(ctx); err != nil {
+		log.Warn("legacy checker and scraper timers not converted yet", "error", err)
+	}
 	if err := database.PruneWorkspaceUsageFlushes(ctx); err != nil {
 		log.Warn("prune workspace check usage batch marks", "error", err)
 	}
@@ -325,10 +329,17 @@ func checkUsagePauseAfter() time.Duration {
 // older settings file. Old timers had no monthly limit, so the converted
 // instance default is unlimited, and every workspace receives the old timer as
 // its fixed interval. Nothing becomes faster or slower, and nothing stops.
-func convertLegacyCadence(ctx context.Context) {
+//
+// The timers of a local file are not converted before the shared configuration
+// is loaded, because the shared one may have been converted already. After an
+// error the timers stay pending and recoverRedisSynchronization tries again.
+func convertLegacyCadence(ctx context.Context) error {
 	legacy := config.PendingLegacyCadence()
 	if legacy == nil {
-		return
+		return nil
+	}
+	if !config.RedisSynchronizationEnabled() {
+		return errors.New("convert legacy timers: shared configuration is not loaded")
 	}
 	period := func(timer *config.Timer) time.Duration {
 		if timer == nil {
@@ -339,24 +350,22 @@ func convertLegacyCadence(ctx context.Context) {
 	checkPeriod, scrapePeriod := period(legacy.CheckerTimer), period(legacy.ScraperTimer)
 	checks, scrapes, err := database.PreserveLegacyCadence(ctx, checkPeriod, scrapePeriod)
 	if err != nil {
-		log.Warn("convert legacy checker and scraper timers", "error", err)
-		return
+		return fmt.Errorf("convert legacy timers: %w", err)
 	}
-	cfg := config.GetConfig()
-	if checkPeriod > 0 {
-		cfg.Checker.UnlimitedMonthlyChecks = true
+	if err := config.CommitLegacyCadence(func(cfg *config.Config) {
+		if checkPeriod > 0 {
+			cfg.Checker.UnlimitedMonthlyChecks = true
+		}
+		if scrapePeriod > 0 {
+			cfg.Scraper.UnlimitedMonthlyScrapes = true
+		}
+	}); err != nil {
+		return fmt.Errorf("save converted allowances: %w", err)
 	}
-	if scrapePeriod > 0 {
-		cfg.Scraper.UnlimitedMonthlyScrapes = true
-	}
-	if err := config.SetConfig(cfg); err != nil {
-		log.Warn("save converted check allowances", "error", err)
-		return
-	}
-	config.ClearLegacyCadence()
 	log.Info("Converted legacy checker and scraper timers to fixed workspace intervals without a monthly limit",
 		"check_interval", checkPeriod, "workspaces_with_check_interval", checks,
 		"scrape_interval", scrapePeriod, "workspaces_with_scrape_interval", scrapes)
+	return nil
 }
 
 func StartupQueueBootstrapCompleted() bool {
@@ -516,16 +525,19 @@ func recoverRedisSynchronization(ctx context.Context) {
 	for ctx.Err() == nil {
 		client, err := support.GetRedisClient()
 		if err == nil {
-			config.EnableRedisSynchronization(ctx, client)
+			configErr := config.EnableRedisSynchronization(ctx, client)
+			if configErr == nil {
+				configErr = convertLegacyCadence(ctx)
+			}
 			judges.EnableRedisSynchronization(ctx, client)
 			geolite.EnableRedisDistribution(ctx, client)
 			blacklist.EnableRedisSynchronization(ctx, client)
-			err = checkerconfig.EnableRedisSynchronization(ctx, client)
+			err = errors.Join(configErr, checkerconfig.EnableRedisSynchronization(ctx, client))
 			if err == nil {
 				return
 			}
 		}
-		log.Warn("Redis synchronization unavailable; retrying", "error", err)
+		log.Warn("Redis synchronization incomplete; retrying", "error", err)
 		select {
 		case <-ctx.Done():
 			return
