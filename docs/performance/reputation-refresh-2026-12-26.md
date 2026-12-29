@@ -52,10 +52,10 @@ removed in favor of an incremental per-route rolling window.
     samples are all within retention take zero extra queries; expired samples
     probe `proxy_latest_statistics` in one batched scan via the existing
     `idx_proxy_latest_statistics_statistic_id` index.
-- **Preserved production scores**:
-  `response_time` is captured and stored in `proxy_reputation_windows`, while
-  kept excluded from `reputation.Metrics` in this change so existing production
-  scores and labels stay unchanged until latency scoring is enabled explicitly.
+- **Response times**:
+  `response_time` is captured and stored in `proxy_reputation_windows`. This
+  change kept it out of `reputation.Metrics`, so scores stayed the same. Since
+  29 December 2026 the median of the successful checks counts towards the score.
 - **Zero-allocation scoring and `proxy_reputations` write path**:
   [scorer.go](../../internal/support/reputation/scorer.go) adds `ScoreCompact`
   with typed `SignalValues` and stack-buffered median sorting.

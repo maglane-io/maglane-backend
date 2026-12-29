@@ -27,6 +27,9 @@ func TestStartupConvertsOnlySharedLegacyTimers(t *testing.T) {
 		defer cancel()
 		command := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$")
 		command.Env = append(os.Environ(), helper+"=1")
+		// The subscription may still save settings while the process ends, so
+		// the whole process works in the temporary directory.
+		command.Dir = t.TempDir()
 		if output, err := command.CombinedOutput(); err != nil {
 			t.Fatalf("%v\n%s", err, output)
 		}
@@ -39,7 +42,6 @@ func TestStartupConvertsOnlySharedLegacyTimers(t *testing.T) {
 	t.Setenv("REDIS_URL", "redis://"+server.Addr())
 	t.Setenv("REDIS_MODE", "single")
 	t.Setenv("REDIS_PASSWORD", "")
-	t.Chdir(t.TempDir())
 	db := testdb.OpenSQLite(t)
 	pg.DB = db
 

@@ -63,6 +63,8 @@ type protocolSampleSummary struct {
 	EarliestCheck time.Time
 	LatestSuccess *time.Time
 	BestAnonymity string
+	// ResponseTimes covers successful checks only. A failed check stores how
+	// long it took to fail, which can be a few milliseconds.
 	ResponseTimes []uint16
 }
 
@@ -986,9 +988,6 @@ func summarizeWindowProtocols(windowProtocols []protocolWindowSamples, protocolN
 }
 
 func summarizeWindowSamples(protocol string, samples []reputationWindowSample) protocolSampleSummary {
-	// ResponseMS is captured and persisted in proxy_reputation_windows, but kept
-	// excluded from scoring here to preserve existing production scores and
-	// labels until latency scoring is enabled intentionally in a separate change.
 	summary := protocolSampleSummary{
 		Protocol:    protocol,
 		TotalChecks: len(samples),
@@ -1003,6 +1002,9 @@ func summarizeWindowSamples(protocol string, samples []reputationWindowSample) p
 		}
 		if sample.Alive {
 			summary.SuccessChecks++
+			if sample.ResponseMS > 0 {
+				summary.ResponseTimes = append(summary.ResponseTimes, sample.ResponseMS)
+			}
 			if summary.LatestSuccess == nil || sample.CreatedAt.After(*summary.LatestSuccess) {
 				ts := sample.CreatedAt
 				summary.LatestSuccess = &ts
@@ -1407,6 +1409,9 @@ func summarizeSamples(protocol string, samples []reputationSample) protocolSampl
 		}
 		if sample.Alive {
 			summary.SuccessChecks++
+			if sample.ResponseMS > 0 {
+				summary.ResponseTimes = append(summary.ResponseTimes, sample.ResponseMS)
+			}
 			if summary.LatestSuccess == nil || sample.CreatedAt.After(*summary.LatestSuccess) {
 				ts := sample.CreatedAt
 				summary.LatestSuccess = &ts
