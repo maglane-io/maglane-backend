@@ -55,27 +55,30 @@ func SaveScrapingSourcesWithMode(userID uint, sources []string, mode string) ([]
 }
 
 func SaveScrapingSourcesWithSettings(userID uint, sources []string, mode string, tagIDs []uint64) ([]domain.ScrapeSite, error) {
-	return saveScrapingSources(userID, sources, mode, tagIDs, "", nil)
+	return saveScrapingSources(context.Background(), userID, sources, mode, tagIDs, "", nil)
 }
 
 // SaveManagedScrapingSources subscribes workspaceID to sources like
 // SaveScrapingSourcesWithSettings and marks the new subscriptions with
 // managedBy. URLs the workspace already subscribes to keep their existing
 // subscription. afterSave runs in the same transaction with the newly
-// subscribed sites, so a plugin can commit its own records atomically.
-func SaveManagedScrapingSources(workspaceID uint, sources []string, mode string, tagIDs []uint64, managedBy string, afterSave func(tx *gorm.DB, sites []domain.ScrapeSite) error) ([]domain.ScrapeSite, error) {
+// subscribed sites, so a plugin can commit its own records atomically. The
+// transaction holds the workspace row's FOR UPDATE lock by then. A new member
+// or invitation takes a foreign-key lock on that row, so afterSave can recheck
+// who has access to the workspace. Canceling ctx rolls the transaction back.
+func SaveManagedScrapingSources(ctx context.Context, workspaceID uint, sources []string, mode string, tagIDs []uint64, managedBy string, afterSave func(tx *gorm.DB, sites []domain.ScrapeSite) error) ([]domain.ScrapeSite, error) {
 	if strings.TrimSpace(managedBy) == "" {
 		return nil, fmt.Errorf("managed scrape sources need a manager name")
 	}
-	return saveScrapingSources(workspaceID, sources, mode, tagIDs, managedBy, afterSave)
+	return saveScrapingSources(ctx, workspaceID, sources, mode, tagIDs, managedBy, afterSave)
 }
 
-func saveScrapingSources(userID uint, sources []string, mode string, tagIDs []uint64, managedBy string, afterSave func(tx *gorm.DB, sites []domain.ScrapeSite) error) ([]domain.ScrapeSite, error) {
+func saveScrapingSources(ctx context.Context, userID uint, sources []string, mode string, tagIDs []uint64, managedBy string, afterSave func(tx *gorm.DB, sites []domain.ScrapeSite) error) ([]domain.ScrapeSite, error) {
 	if !domain.ValidScrapeFetchMode(mode) {
 		return nil, fmt.Errorf("invalid fetch mode")
 	}
 	var sites []domain.ScrapeSite
-	err := pg.DB.Transaction(func(tx *gorm.DB) error {
+	err := pg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, id := range tagIDs {
 			if id == 0 {
 				return database.ErrProxyTagNotFound

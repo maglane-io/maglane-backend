@@ -242,6 +242,170 @@ func TestRouteScoreStaysAWatermarkOfItsOwnersPoints(t *testing.T) {
 	}
 }
 
+// Two owners slower than the revisit bound whose cadences do not divide each
+// other: the check at 18:52 also serves the 24-hour owner's point at 22:52,
+// and the route used to be revisited exactly then and serve that point again.
+func TestPointServedAheadIsNotServedAgainAtARevisit(t *testing.T) {
+	snapshot := Compute(testNow, []Allowance{every(1, 24*time.Hour), every(2, 20*time.Hour)})
+	route := queueRoute(noPacer, snapshot, 1, testNow, 1, 2)
+	const days = 60
+	end := testNow.Add(days * 24 * time.Hour)
+	route.runUntil(end, noPacer, always(snapshot), 0)
+	for _, id := range []uint{1, 2} {
+		want, got := pointsOf(snapshot, id, route.id, testNow, end), len(route.checks[id])
+		// The last check may be ahead of a point just after the end.
+		if got < want || got > want+1 {
+			t.Errorf("owner %d was checked %d times for its %d points in %d days", id, got, want, days)
+		}
+	}
+	for _, gap := range gaps(route.dequeues) {
+		if gap > MaxRouteInterval {
+			t.Fatalf("the route was left alone for %s, longer than the revisit bound", gap)
+		}
+	}
+}
+
+// An owner that set the horizon may leave the route during the check: failure
+// tracking removed it, or its allowance ran out. The route then returns at a
+// revisit point, which must still lie after the points served ahead.
+func TestPointServedAheadIsNotServedAgainAfterAnOwnerLeaves(t *testing.T) {
+	snapshot := Compute(testNow, []Allowance{every(1, 5*time.Hour), every(2, 24*time.Hour)})
+	ahead := 0
+	for routeID := uint64(1); routeID <= 200; routeID++ {
+		route := queueRoute(noPacer, snapshot, routeID, testNow, 1, 2)
+		slow, _ := ownPoint(noPacer, snapshot, 2, routeID, testNow)
+		for len(route.checks[2]) == 0 {
+			due := route.due
+			cycle := noPacer.BeginRouteCycle(snapshot, routeID, due, due)
+			cycle.Select(route.list, &route.selection)
+			if !route.selection.Has(1) {
+				route.step(noPacer, always(snapshot), 0)
+				continue
+			}
+			// Only the slow owner stays on the route.
+			cycle.Reschedule(2, due)
+			next := cycle.Next(due)
+			if slow.After(due) {
+				ahead++
+			}
+			if !next.After(slow) {
+				t.Fatalf("route %d: the point %s was served at %s, and the route returns for it at %s", routeID, slow, due, next)
+			}
+			if next.Sub(due) > MaxRouteInterval {
+				t.Fatalf("route %d waits %s for its revisit", routeID, next.Sub(due))
+			}
+			break
+		}
+	}
+	if ahead < 50 {
+		t.Fatalf("only %d of 200 routes served the slow owner ahead of its point", ahead)
+	}
+}
+
+// Every cadence point of every owner is served once and none is passed over,
+// for random owner sets on both sides of the revisit bound, start times, check
+// durations and queue delays. The points come from the owners' grids alone, so
+// the test does not rely on what a cycle records about its own decisions.
+func TestEveryCadencePointIsServedExactlyOnce(t *testing.T) {
+	fixed := []time.Duration{
+		time.Minute, 7 * time.Minute, time.Hour, 90 * time.Minute, 4 * time.Hour, 5 * time.Hour, 6 * time.Hour, 7 * time.Hour,
+		9 * time.Hour, 20 * time.Hour, 24 * time.Hour, 36 * time.Hour, 100 * time.Hour, 31 * 24 * time.Hour,
+	}
+	spread := []time.Duration{47 * time.Minute, 5 * time.Hour, 9 * time.Hour, 30 * time.Hour, 96 * time.Hour}
+	floors := []time.Duration{0, 5 * time.Minute, 7 * time.Hour}
+	checkTimes := []time.Duration{0, 0, 40 * time.Second, 20 * time.Minute, 7 * time.Hour}
+	delays := []time.Duration{0, 0, 30 * time.Second, 10 * time.Minute, 8 * time.Hour}
+	latest := func(a, b time.Time) time.Time {
+		if b.After(a) {
+			return b
+		}
+		return a
+	}
+	const scenarios = 1_000
+	servedAhead := 0
+	for scenario := uint64(1); scenario <= scenarios; scenario++ {
+		state := scenario
+		random := func(limit int) int {
+			state = mix(state)
+			return int(state % uint64(limit))
+		}
+		start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(random(int(365*24*time.Hour/time.Millisecond))) * time.Millisecond)
+		_, periodEnd := UsagePeriod(start)
+		var allowances []Allowance
+		var ids []uint
+		for id := uint(1); id <= uint(1+random(6)); id++ {
+			ids = append(ids, id)
+			switch random(8) {
+			case 0:
+				allowances = append(allowances, Allowance{WorkspaceID: id, MonthlyChecks: 5, UsedChecks: 5, ChecksPerCycle: 1})
+			case 1, 2:
+				const perCycle = 1_000
+				cadence := spread[random(len(spread))]
+				allowances = append(allowances, Allowance{
+					WorkspaceID: id, ChecksPerCycle: perCycle, MinimumCheckInterval: floors[random(len(floors))],
+					MonthlyChecks: uint64(float64(periodEnd.Sub(start)) / float64(cadence) * perCycle),
+				})
+			default:
+				allowances = append(allowances, every(id, fixed[random(len(fixed))]))
+			}
+		}
+		snapshot := Compute(start, allowances)
+		checkTime, delay := checkTimes[random(len(checkTimes))], delays[random(len(delays))]
+		route := queueRoute(noPacer, snapshot, mix(scenario), start, ids...)
+		// Up to served[i], owner i's points were served. Between that and
+		// skipped[i] lie points it reached while it was being checked, which
+		// it may lose.
+		served, skipped := make([]time.Time, len(ids)), make([]time.Time, len(ids))
+		for index := range ids {
+			served[index], skipped[index] = start, start
+		}
+		for step := 0; step < 300; step++ {
+			now := latest(route.due, route.free)
+			if delay > 0 {
+				now = now.Add(time.Duration(random(int(delay/time.Millisecond)+1)) * time.Millisecond)
+			}
+			cycle := noPacer.BeginRouteCycle(snapshot, route.id, route.due, now)
+			cycle.Select(route.list, &route.selection)
+			completed := now
+			if route.selection.Any {
+				completed = now.Add(checkTime)
+			}
+			for index, id := range ids {
+				if !route.selection.Has(index) {
+					continue
+				}
+				// The point this check is for: the first one from the route's
+				// due time on, whether the owner reached it or is served ahead.
+				point, _ := ownPoint(noPacer, snapshot, id, route.id, route.due.Add(-time.Millisecond))
+				if !point.After(served[index]) {
+					t.Fatalf("scenario %d step %d: owner %d was served twice for %s, the second time at %s", scenario, step, id, point, now)
+				}
+				if want, _ := ownPoint(noPacer, snapshot, id, route.id, latest(served[index], skipped[index])); point.After(want) {
+					t.Fatalf("scenario %d step %d: owner %d was served for %s and never for %s", scenario, step, id, point, want)
+				}
+				if point.After(now) {
+					servedAhead++
+				}
+				served[index], skipped[index] = latest(now, point), completed
+				cycle.Reschedule(id, completed)
+			}
+			next := cycle.Next(completed)
+			for index, id := range ids {
+				if pending, holds := ownPoint(noPacer, snapshot, id, route.id, latest(served[index], skipped[index])); holds && pending.Before(next) {
+					t.Fatalf("scenario %d step %d: the route is due at %s, after owner %d's pending point %s", scenario, step, next, id, pending)
+				}
+			}
+			if wait := next.Sub(completed); wait > MaxRouteInterval {
+				t.Fatalf("scenario %d step %d: the route waits %s, longer than the revisit bound", scenario, step, wait)
+			}
+			route.due, route.free = next, completed
+		}
+	}
+	if servedAhead < scenarios {
+		t.Fatalf("only %d checks were ahead of their point; the test needs them", servedAhead)
+	}
+}
+
 // pointsOf counts an owner's cadence points on a route in (from, to].
 func pointsOf(s *Snapshot, workspaceID uint, routeID uint64, from, to time.Time) int {
 	count := 0

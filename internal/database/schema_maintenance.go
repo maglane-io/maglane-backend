@@ -8,6 +8,9 @@ import (
 	"maglane/internal/platform/pg"
 	"maglane/internal/platform/schema"
 	"maglane/internal/support"
+
+	"github.com/charmbracelet/log"
+	"gorm.io/gorm"
 )
 
 // MaintainProxyStatisticsPartitions runs for an already partitioned schema,
@@ -37,6 +40,10 @@ func MaintainProxyStatisticsPartitions(ctx context.Context, now time.Time) error
 	return nil
 }
 
+// DropProxyStatisticsPartitionsOlderThan drops monthly partitions that end at or
+// before olderThan, except the DEFAULT partition and those holding a row that
+// latest evidence points at. A partition whose lock is busy waits for the next
+// pass, so row retention still runs.
 func DropProxyStatisticsPartitionsOlderThan(ctx context.Context, olderThan time.Time, maxDrops int) (int, error) {
 	if pg.DB == nil || olderThan.IsZero() {
 		return 0, nil
@@ -80,16 +87,45 @@ func DropProxyStatisticsPartitionsOlderThan(ctx context.Context, olderThan time.
 			continue
 		}
 
-		if err := db.Exec(`DROP TABLE IF EXISTS ` + pg.QuoteIdentifier(partition.Name)).Error; err != nil {
+		removed, err := dropUnreferencedStatisticsPartition(db, partition.Name)
+		if pg.IsLockNotAvailable(err) {
+			log.Warn("Statistics partition is in use; retrying its drop on the next pass", "partition", partition.Name)
+			return dropped, nil
+		}
+		if err != nil {
 			return dropped, err
 		}
-		dropped++
+		if removed {
+			dropped++
+		}
 		if dropped >= maxDrops {
 			break
 		}
 	}
 
 	return dropped, nil
+}
+
+// Dropping a partition locks the whole statistics table, and every later reader
+// and writer queues behind that request. Bound the wait, then repeat the
+// reference check, because an ingestion transaction may have finished meanwhile.
+func dropUnreferencedStatisticsPartition(db *gorm.DB, partition string) (bool, error) {
+	removed := false
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`SET LOCAL lock_timeout = '2s'`).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`LOCK TABLE proxy_statistics IN ACCESS EXCLUSIVE MODE`).Error; err != nil {
+			return err
+		}
+		hasLatest, err := schema.PartitionHasLatestStatisticReferences(tx, partition)
+		if err != nil || hasLatest {
+			return err
+		}
+		removed = true
+		return tx.Exec(`DROP TABLE IF EXISTS ` + pg.QuoteIdentifier(partition)).Error
+	})
+	return removed && err == nil, err
 }
 
 func ValidateProxyScrapeSiteCascadeConstraints(ctx context.Context) error {

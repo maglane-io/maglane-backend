@@ -469,11 +469,15 @@ type ManagedProxyFailureActionResult struct {
 // scrape-source refreshes for deletes (pauses do not affect scrape-source
 // stats), and one batched inactive-route lookup for the whole batch.
 func ApplyManagedProxyFailureActions(requests []ManagedProxyFailureActionRequest) (ManagedProxyFailureActionResult, error) {
+	return applyManagedProxyFailureActions(pg.DB, requests)
+}
+
+func applyManagedProxyFailureActions(db *gorm.DB, requests []ManagedProxyFailureActionRequest) (ManagedProxyFailureActionResult, error) {
 	result := ManagedProxyFailureActionResult{}
 	if len(requests) == 0 {
 		return result, nil
 	}
-	if pg.DB == nil {
+	if db == nil {
 		return result, fmt.Errorf("database not initialised")
 	}
 
@@ -483,23 +487,23 @@ func ApplyManagedProxyFailureActions(requests []ManagedProxyFailureActionRequest
 	}
 
 	result.Changed = make(map[ManagedProxyFailureActionKey]struct{}, len(pausePairs)+len(deletePairs))
-	if !pg.IsPostgresDialect(pg.DB) {
-		err := applyManagedProxyFailureActionsFallback(pg.DB, pausePairs, deletePairs, &result)
+	if !pg.IsPostgresDialect(db) {
+		err := applyManagedProxyFailureActionsFallback(db, pausePairs, deletePairs, &result)
 		return result, err
 	}
 
-	hasFilterIndex, hasUsagePeriod, hasScrapeSourceStats, err := probeFailureActionTablesPostgres(pg.DB)
+	hasFilterIndex, hasUsagePeriod, hasScrapeSourceStats, err := probeFailureActionTablesPostgres(db)
 	if err != nil {
 		return result, err
 	}
 
 	if len(pausePairs) > 0 {
-		if err := applyBatchedFailurePausesPostgres(pg.DB, pausePairs, hasFilterIndex, hasUsagePeriod, result.Changed); err != nil {
+		if err := applyBatchedFailurePausesPostgres(db, pausePairs, hasFilterIndex, hasUsagePeriod, result.Changed); err != nil {
 			return result, err
 		}
 	}
 	if len(deletePairs) > 0 {
-		if err := applyBatchedFailureDeletesPostgres(pg.DB, deletePairs, hasFilterIndex, hasUsagePeriod, hasScrapeSourceStats, result.Changed); err != nil {
+		if err := applyBatchedFailureDeletesPostgres(db, deletePairs, hasFilterIndex, hasUsagePeriod, hasScrapeSourceStats, result.Changed); err != nil {
 			return result, err
 		}
 	}
@@ -507,7 +511,7 @@ func ApplyManagedProxyFailureActions(requests []ManagedProxyFailureActionRequest
 	if len(result.Changed) == 0 {
 		return result, nil
 	}
-	inactive, err := loadInactiveProxyHashesPostgres(pg.DB, uniqueChangedProxyIDs(result.Changed))
+	inactive, err := loadInactiveProxyHashesPostgres(db, uniqueChangedProxyIDs(result.Changed))
 	if err != nil {
 		return result, err
 	}

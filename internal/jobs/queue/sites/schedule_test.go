@@ -341,3 +341,124 @@ func TestStaleProviderDeadlineSurvivesLegacyQueueMigration(t *testing.T) {
 		t.Fatalf("migrated source scheduled before provider deadline: %f %v", score, err)
 	}
 }
+
+func TestUnusedRemovalIsFencedAgainstLaterPublications(t *testing.T) {
+	legacyPayload := func(t *testing.T, client *redis.Client, site domain.ScrapeSite) {
+		t.Helper()
+		// The exact payload queued by versions without a publication stamp.
+		raw, err := json.Marshal(site)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := client.Set(context.Background(), scrapesiteKeyPrefix+site.URL, raw, 0).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expireClaim := func(t *testing.T, queue *RedisScrapeSiteQueue, client *redis.Client, job ScrapeSiteJob) {
+		t.Helper()
+		ctx := context.Background()
+		client.Del(ctx, scrapeLeaseKeyPrefix+job.Site.URL)
+		client.ZAdd(ctx, job.queueKey, redis.Z{Member: job.Site.URL, Score: 0})
+		if err := queue.refreshQueueHeads(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, legacy := range []bool{false, true} {
+		for _, tc := range []struct {
+			name    string
+			publish func(t *testing.T, queue *RedisScrapeSiteQueue, client *redis.Client, job ScrapeSiteJob)
+			removed bool
+		}{
+			{"unchanged", func(*testing.T, *RedisScrapeSiteQueue, *redis.Client, ScrapeSiteJob) {}, true},
+			{"same site ID published again", func(t *testing.T, queue *RedisScrapeSiteQueue, _ *redis.Client, job ScrapeSiteJob) {
+				if err := queue.AddToQueue([]domain.ScrapeSite{{ID: job.Site.ID, URL: job.Site.URL}}); err != nil {
+					t.Fatal(err)
+				}
+			}, false},
+			{"forced after the claim expired", func(t *testing.T, queue *RedisScrapeSiteQueue, client *redis.Client, job ScrapeSiteJob) {
+				expireClaim(t, queue, client, job)
+				if err := queue.ForceScrapeSite(domain.ScrapeSite{ID: job.Site.ID, URL: job.Site.URL}); err != nil {
+					t.Fatal(err)
+				}
+			}, false},
+			{"removed and published again", func(t *testing.T, queue *RedisScrapeSiteQueue, _ *redis.Client, job ScrapeSiteJob) {
+				site := domain.ScrapeSite{ID: job.Site.ID, URL: job.Site.URL}
+				if err := queue.RemoveFromQueue([]domain.ScrapeSite{site}); err != nil {
+					t.Fatal(err)
+				}
+				if err := queue.AddToQueue([]domain.ScrapeSite{site}); err != nil {
+					t.Fatal(err)
+				}
+			}, false},
+			{"already removed", func(t *testing.T, queue *RedisScrapeSiteQueue, _ *redis.Client, job ScrapeSiteJob) {
+				if err := queue.RemoveFromQueue([]domain.ScrapeSite{job.Site}); err != nil {
+					t.Fatal(err)
+				}
+			}, true},
+		} {
+			t.Run(fmt.Sprintf("%s/legacy=%v", tc.name, legacy), func(t *testing.T) {
+				queue, client, site := scheduleQueue(t)
+				if legacy {
+					legacyPayload(t, client, site)
+				}
+				job := claimScrape(t, queue)
+				if job.Site.ID != site.ID || job.Site.URL != site.URL {
+					t.Fatalf("claimed %+v, want %+v", job.Site, site)
+				}
+				tc.publish(t, queue, client, job)
+				removed, err := queue.RemoveUnusedScrapeSite(job)
+				if err != nil || removed != tc.removed {
+					t.Fatalf("removed=%v error=%v, want removed=%v", removed, err, tc.removed)
+				}
+				want := int64(1)
+				if tc.removed {
+					want = 0
+				}
+				if count, err := queue.GetScrapeSiteCount(); err != nil || count != want {
+					t.Fatalf("queued sources=%d error=%v, want %d", count, err, want)
+				}
+				if payloads, err := client.Exists(context.Background(), scrapesiteKeyPrefix+site.URL).Result(); err != nil || payloads != want {
+					t.Fatalf("payloads=%d error=%v, want %d", payloads, err, want)
+				}
+			})
+		}
+	}
+}
+
+// A publication under an active claim keeps the claim, so the worker that saw
+// no subscribers hands the source back instead of leaving it until the lease
+// expires.
+func TestFencedRemovalLeavesTheClaimForCompletion(t *testing.T) {
+	queue, _, site := scheduleQueue(t)
+	job := claimScrape(t, queue)
+	if err := queue.AddToQueue([]domain.ScrapeSite{site}); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := queue.RemoveUnusedScrapeSite(job); err != nil || removed {
+		t.Fatalf("removed=%v error=%v, want the source kept", removed, err)
+	}
+	job.Schedule = ScrapeSchedule{DeferredUntilMS: time.Now().UnixMilli()}
+	if completed, err := queue.CompleteScrapeSite(job); err != nil || !completed {
+		t.Fatalf("complete=%v error=%v, want the claim still valid", completed, err)
+	}
+	if again := claimScrape(t, queue); again.claimID == job.claimID || again.Site.ID != site.ID {
+		t.Fatalf("claimed %+v, want a new claim on the source", again)
+	}
+}
+
+// Backends from before the publication stamp decode the payload as a plain
+// domain.ScrapeSite during a rolling upgrade.
+func TestPublishedPayloadStaysReadableByEarlierVersions(t *testing.T) {
+	site := domain.ScrapeSite{ID: 7, URL: "https://example.com/list", CreatedAt: time.Now().UTC().Truncate(time.Second)}
+	raw, err := encodeScrapeSite(site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded domain.ScrapeSite
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.ID != site.ID || decoded.URL != site.URL || !decoded.CreatedAt.Equal(site.CreatedAt) {
+		t.Fatalf("decoded %+v, want %+v", decoded, site)
+	}
+}

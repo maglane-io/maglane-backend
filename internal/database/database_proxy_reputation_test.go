@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"math"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -356,4 +357,72 @@ func TestPruneExpiredWindowProtocols(t *testing.T) {
 	if !reflect.DeepEqual(pruned, want) {
 		t.Fatalf("pruned mismatch:\ngot:  %+v\nwant: %+v", pruned, want)
 	}
+}
+
+// Latency does not affect scores yet, but every read path must still see the
+// stored response time instead of zero.
+func TestReputationReadPathsKeepResponseTime(t *testing.T) {
+	onSQLiteAndPostgres(t, func(t *testing.T, db *gorm.DB) {
+		if err := db.Create(&domain.Protocol{ID: 1, Name: "http"}).Error; err != nil {
+			t.Fatal(err)
+		}
+		judge := domain.Judge{FullString: "http://judge.example.test/response-time"}
+		if err := db.Create(&judge).Error; err != nil {
+			t.Fatal(err)
+		}
+		proxy := domain.Proxy{IP: "192.0.2.41", Port: 8080}
+		if err := db.Create(&proxy).Error; err != nil {
+			t.Fatal(err)
+		}
+		checkedAt := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+		check := func(responseTime uint16, at time.Time) {
+			t.Helper()
+			stat := domain.ProxyStatistic{ProxyID: proxy.ID, JudgeID: judge.ID, ProtocolID: 1, Alive: true, ResponseTime: responseTime, CreatedAt: at}
+			if err := db.Create(&stat).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		assertResponseTimes := func(want ...uint16) {
+			t.Helper()
+			samples, err := loadReputationSamplesGeneric(db, []uint64{proxy.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := make([]uint16, len(samples))
+			for i, sample := range samples {
+				got[i] = sample.ResponseMS
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("generic response times = %v, want %v", got, want)
+			}
+			if !pg.IsPostgresDialect(db) {
+				return
+			}
+			// PostgreSQL scores from the stored window instead.
+			if err := RecalculateProxyReputations(context.Background(), []uint64{proxy.ID}); err != nil {
+				t.Fatal(err)
+			}
+			var window domain.ProxyReputationWindow
+			if err := db.First(&window, "proxy_id = ?", proxy.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			protocols, ok := decodeReputationWindowSamples(window.Samples)
+			if !ok || len(protocols) != 1 {
+				t.Fatalf("stored window holds %d protocols, decoded = %t", len(protocols), ok)
+			}
+			got = got[:0]
+			for _, sample := range protocols[0].Samples {
+				got = append(got, sample.ResponseMS)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("window response times = %v, want %v", got, want)
+			}
+		}
+
+		check(350, checkedAt)
+		assertResponseTimes(350)
+		// The second refresh reads only the new check.
+		check(420, checkedAt.Add(time.Minute))
+		assertResponseTimes(420, 350)
+	})
 }

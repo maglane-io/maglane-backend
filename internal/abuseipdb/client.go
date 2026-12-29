@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -100,7 +101,7 @@ func (c Client) Check(ctx context.Context, apiKey, ip string, maxAgeInDays uint3
 	var payload struct {
 		Data struct {
 			IPAddress            string `json:"ipAddress"`
-			AbuseConfidenceScore int    `json:"abuseConfidenceScore"`
+			AbuseConfidenceScore *int   `json:"abuseConfidenceScore"`
 			CountryCode          string `json:"countryCode"`
 			UsageType            string `json:"usageType"`
 			ISP                  string `json:"isp"`
@@ -115,6 +116,13 @@ func (c Client) Check(ctx context.Context, apiKey, ip string, maxAgeInDays uint3
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		return CheckResult{}, rate, fmt.Errorf("decode abuseipdb check response: %w", err)
 	}
+	// Zero is a real score, so an absent one must not be read as zero.
+	if payload.Data.AbuseConfidenceScore == nil {
+		return CheckResult{}, rate, fmt.Errorf("abuseipdb check response has no abuse confidence score")
+	}
+	if !sameIP(ip, payload.Data.IPAddress) {
+		return CheckResult{}, rate, fmt.Errorf("abuseipdb check response is for a different ip address")
+	}
 
 	var lastReportedAt *time.Time
 	if parsed, ok := parseAPITime(payload.Data.LastReportedAt); ok {
@@ -123,7 +131,7 @@ func (c Client) Check(ctx context.Context, apiKey, ip string, maxAgeInDays uint3
 
 	return CheckResult{
 		IP:                   payload.Data.IPAddress,
-		AbuseConfidenceScore: clampScore(payload.Data.AbuseConfidenceScore),
+		AbuseConfidenceScore: clampScore(*payload.Data.AbuseConfidenceScore),
 		TotalReports:         payload.Data.TotalReports,
 		NumDistinctUsers:     payload.Data.NumDistinctUsers,
 		UsageType:            payload.Data.UsageType,
@@ -134,6 +142,16 @@ func (c Client) Check(ctx context.Context, apiKey, ip string, maxAgeInDays uint3
 		IsTor:                payload.Data.IsTor,
 		LastReportedAt:       lastReportedAt,
 	}, rate, nil
+}
+
+// sameIP compares two addresses regardless of their spelling.
+func sameIP(a, b string) bool {
+	first, err := netip.ParseAddr(a)
+	if err != nil {
+		return false
+	}
+	second, err := netip.ParseAddr(strings.TrimSpace(b))
+	return err == nil && first.Unmap() == second.Unmap()
 }
 
 func ParseRateLimit(header http.Header) RateLimit {

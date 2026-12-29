@@ -4,16 +4,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 
 	gql "github.com/graphql-go/graphql"
+	"gorm.io/gorm"
 
+	"maglane/internal/api/dto"
 	"maglane/internal/config"
 	"maglane/internal/database"
 	"maglane/internal/domain"
@@ -265,5 +269,185 @@ func TestSettingsAPIsPersistCheckerProfilesAndPreserveOmittedFields(t *testing.T
 				t.Fatal("omitted profiles changed", string(encodedAfter))
 			}
 		})
+	}
+}
+
+// settingsRow is what a settings save may change.
+type settingsRow struct {
+	settings       dto.UserSettings
+	revision, full uint64
+	dirty          bool
+	// The stored columns, which settings shows as the defaults when empty.
+	proxyColumns, sourceProxyColumns, sourceColumns domain.StringList
+}
+
+func loadSettingsRow(t *testing.T, userID, workspaceID uint) settingsRow {
+	t.Helper()
+	stored := workspace.GetWorkspaceByID(workspaceID)
+	preference := workspace.GetWorkspaceMemberPreference(workspaceID, userID)
+	return settingsRow{
+		settings: stored.ToUserSettings(judgestore.GetWorkspaceJudges(workspaceID), nil, preference),
+		revision: stored.CheckerRevision, full: stored.CheckerFullRevision, dirty: stored.CheckerDirty,
+		proxyColumns: preference.ProxyListColumns, sourceProxyColumns: preference.ScrapeSourceProxyColumns, sourceColumns: preference.ScrapeSourceListColumns,
+	}
+}
+
+// saveBaseSettings gives a workspace values that differ from every zero value,
+// with its checker state applied.
+func saveBaseSettings(t *testing.T, userID, workspaceID uint) settingsRow {
+	t.Helper()
+	if err := submitSettings(t, "REST", userID, workspaceID, map[string]any{
+		"http_protocol": true, "https_protocol": true, "socks4_protocol": true, "socks5_protocol": true,
+		"timeout": 2000, "retries": 3, "UseHttpsForSocks": true, "transport_protocol": "tcp",
+		"auto_remove_failing_proxies": true, "auto_remove_failure_threshold": 7, "failure_action": domain.FailureActionDelete,
+		"judges":             []any{map[string]any{"url": "https://one.example.test", "regex": "1"}, map[string]any{"url": "https://two.example.test", "regex": "2"}},
+		"proxy_list_columns": []any{"alive"}, "scrape_source_proxy_columns": []any{"alive"}, "scrape_source_list_columns": []any{"url"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.DB.Model(&domain.Workspace{}).Where("id = ?", workspaceID).Update("checker_dirty", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	return loadSettingsRow(t, userID, workspaceID)
+}
+
+// A save must have the effect of the fields it was given and no other, and the
+// same effect through both APIs.
+func TestSettingsAPIsSaveOnlyTheSuppliedField(t *testing.T) {
+	checkerSettings := map[string]any{"defaults": map[string]any{"protocols": []any{"socks5"}, "transport": "tcp", "timeout": 3000, "retries": 1}, "rules": []any{}}
+	for _, test := range []struct {
+		rest, graphql string
+		value         any
+		// checker is whether the field belongs to the checker state, which
+		// a save then invalidates.
+		checker bool
+		// unchanged marks a value that must not change anything.
+		unchanged bool
+	}{
+		{rest: "checker_settings", graphql: "checkerSettings", value: checkerSettings, checker: true},
+		{rest: "http_protocol", graphql: "httpProtocol", value: false, checker: true},
+		{rest: "https_protocol", graphql: "httpsProtocol", value: false, checker: true},
+		{rest: "socks4_protocol", graphql: "socks4Protocol", value: false, checker: true},
+		{rest: "socks5_protocol", graphql: "socks5Protocol", value: false, checker: true},
+		{rest: "timeout", graphql: "timeout", value: 1234, checker: true},
+		{rest: "retries", graphql: "retries", value: 0, checker: true},
+		{rest: "UseHttpsForSocks", graphql: "useHttpsForSocks", value: false, checker: true},
+		{rest: "transport_protocol", graphql: "transportProtocol", value: "quic", checker: true},
+		{rest: "auto_remove_failing_proxies", graphql: "autoRemoveFailingProxies", value: false, checker: true},
+		{rest: "auto_remove_failure_threshold", graphql: "autoRemoveFailureThreshold", value: 0, checker: true},
+		{rest: "failure_action", graphql: "failureAction", value: domain.FailureActionPause, checker: true},
+		{rest: "judges", graphql: "judges", value: []any{map[string]any{"url": "https://two.example.test", "regex": "new"}}, checker: true},
+		{rest: "judges", graphql: "judges", value: []any{}, checker: true},
+		{rest: "proxy_list_columns", graphql: "proxyListColumns", value: []any{"ip"}},
+		{rest: "proxy_list_columns", graphql: "proxyListColumns", value: []any{}},
+		{rest: "scrape_source_proxy_columns", graphql: "scrapeSourceProxyColumns", value: []any{"ip"}},
+		{rest: "scrape_source_proxy_columns", graphql: "scrapeSourceProxyColumns", value: []any{}},
+		{rest: "scrape_source_list_columns", graphql: "scrapeSourceListColumns", value: []any{"health"}},
+		{rest: "scrape_source_list_columns", graphql: "scrapeSourceListColumns", value: []any{}},
+		{unchanged: true},
+	} {
+		saved := map[string]settingsRow{}
+		for api, name := range map[string]string{"REST": test.rest, "GraphQL": test.graphql} {
+			t.Run(fmt.Sprintf("%s %s=%v", api, name, test.value), func(t *testing.T) {
+				userID, workspaceID := setupSettingsAPITest(t)
+				before := saveBaseSettings(t, userID, workspaceID)
+				input := map[string]any{}
+				if !test.unchanged {
+					input[name] = test.value
+				}
+				if err := submitSettings(t, api, userID, workspaceID, input); err != nil {
+					t.Fatal(err)
+				}
+				after := loadSettingsRow(t, userID, workspaceID)
+				if reflect.DeepEqual(before, after) != test.unchanged {
+					t.Fatalf("before %+v, after %+v", before, after)
+				}
+				if after.dirty != test.checker || (after.revision != before.revision) != test.checker {
+					t.Fatalf("checker state: dirty %v, revision %d to %d; want a change: %v", after.dirty, before.revision, after.revision, test.checker)
+				}
+				saved[api] = after
+			})
+		}
+		if !reflect.DeepEqual(saved["REST"], saved["GraphQL"]) {
+			t.Errorf("%s: REST saved %+v, GraphQL saved %+v", test.graphql, saved["REST"], saved["GraphQL"])
+		}
+	}
+}
+
+// GraphQL treats null like an omitted field, not like an empty list.
+func TestGraphQLNullSettingsAreNotSupplied(t *testing.T) {
+	userID, workspaceID := setupSettingsAPITest(t)
+	before := saveBaseSettings(t, userID, workspaceID)
+	input := map[string]any{}
+	for _, name := range []string{
+		"checkerSettings", "transportProtocol", "httpProtocol", "httpsProtocol", "socks4Protocol", "socks5Protocol", "timeout", "retries", "useHttpsForSocks",
+		"autoRemoveFailingProxies", "autoRemoveFailureThreshold", "failureAction", "judges", "proxyListColumns", "scrapeSourceProxyColumns", "scrapeSourceListColumns",
+	} {
+		input[name] = nil
+	}
+	if err := submitSettings(t, "GraphQL", userID, workspaceID, input); err != nil {
+		t.Fatal(err)
+	}
+	if after := loadSettingsRow(t, userID, workspaceID); !reflect.DeepEqual(before, after) {
+		t.Fatalf("null values changed settings: before %+v, after %+v", before, after)
+	}
+}
+
+// Another request may commit while a GraphQL save is on its way to the
+// workspace lock. The save must not write that request's fields back.
+func TestGraphQLSettingsSaveKeepsConcurrentEdits(t *testing.T) {
+	userID, workspaceID := setupSettingsAPITest(t)
+	saveBaseSettings(t, userID, workspaceID)
+	edited := false
+	const callback = "test:concurrent_edit"
+	if err := pg.DB.Callback().Query().After("gorm:query").Register(callback, func(db *gorm.DB) {
+		if _, reading := db.Statement.Dest.(*domain.Workspace); edited || !reading {
+			return
+		}
+		edited = true
+		other := db.Session(&gorm.Session{NewDB: true})
+		if err := other.Model(&domain.Workspace{}).Where("id = ?", workspaceID).
+			Updates(map[string]any{"retries": 9, "failure_action": domain.FailureActionPause}).Error; err != nil {
+			t.Error(err)
+		}
+		if err := other.Where("workspace_id = ? AND regex = ?", workspaceID, "2").Delete(&domain.WorkspaceJudge{}).Error; err != nil {
+			t.Error(err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := submitSettings(t, "GraphQL", userID, workspaceID, map[string]any{"timeout": 1234}); err != nil {
+		t.Fatal(err)
+	}
+	if !edited {
+		t.Fatal("the concurrent edit did not run")
+	}
+	if after := loadSettingsRow(t, userID, workspaceID).settings; after.Timeout != 1234 || after.Retries != 9 || after.FailureAction != domain.FailureActionPause || len(after.SimpleUserJudges) != 1 {
+		t.Fatalf("the save undid a concurrent edit: %+v", after)
+	}
+}
+
+func TestGraphQLSettingsSaveSurvivesAFailedJudgeRead(t *testing.T) {
+	userID, workspaceID := setupSettingsAPITest(t)
+	before := saveBaseSettings(t, userID, workspaceID)
+	const callback = "test:judge_read"
+	failed := false
+	if err := pg.DB.Callback().Row().Before("gorm:row").Register(callback, func(db *gorm.DB) {
+		if db.Statement.Table == "user_judges" {
+			failed = true
+			_ = db.AddError(errors.New("connection reset"))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err := submitSettings(t, "GraphQL", userID, workspaceID, map[string]any{"proxyListColumns": []any{"ip"}})
+	if removeErr := pg.DB.Callback().Row().Remove(callback); removeErr != nil {
+		t.Fatal(removeErr)
+	}
+	if err != nil || !failed {
+		t.Fatalf("save error = %v, judge read failed = %v", err, failed)
+	}
+	if after := judgestore.GetWorkspaceJudges(workspaceID); !reflect.DeepEqual(after, before.settings.SimpleUserJudges) {
+		t.Fatalf("a failed judge read changed the judges from %v to %v", before.settings.SimpleUserJudges, after)
 	}
 }

@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"maglane/internal/config"
-	"maglane/internal/support"
 )
 
 func TestTriggerGeoLiteUpdate_RunsProxyGeoRefreshAfterSuccessfulUpdate(t *testing.T) {
@@ -39,7 +37,7 @@ func TestTriggerGeoLiteUpdate_RunsProxyGeoRefreshAfterSuccessfulUpdate(t *testin
 		updateCalled = true
 		return true, nil
 	}
-	runProxyGeoRefreshNow = func(_ context.Context, reason string) {
+	runProxyGeoRefreshNow = func(reason string) {
 		refreshCalled = true
 		refreshReason = reason
 	}
@@ -116,7 +114,7 @@ func TestTriggerGeoLiteUpdate_DoesNotRunProxyGeoRefreshWhenUpdateFails(t *testin
 	updateGeoLiteDatabases = func(context.Context) (bool, error) {
 		return false, errors.New("download failed")
 	}
-	runProxyGeoRefreshNow = func(context.Context, string) {
+	runProxyGeoRefreshNow = func(string) {
 		refreshCalled = true
 	}
 
@@ -124,24 +122,5 @@ func TestTriggerGeoLiteUpdate_DoesNotRunProxyGeoRefreshWhenUpdateFails(t *testin
 
 	if refreshCalled {
 		t.Fatal("expected proxy geo refresh not to run when GeoLite update fails")
-	}
-}
-
-func TestRunProxyGeoRefresh_IgnoresFollowerInstance(t *testing.T) {
-	originalRunner := runProxyGeoRefreshLeaderTaskOnce
-	t.Cleanup(func() {
-		runProxyGeoRefreshLeaderTaskOnce = originalRunner
-	})
-
-	called := false
-	runProxyGeoRefreshLeaderTaskOnce = func(context.Context, string, time.Duration, func(context.Context) error) error {
-		called = true
-		return support.ErrLeaderLockNotAcquired
-	}
-
-	RunProxyGeoRefresh(context.Background(), "test")
-
-	if !called {
-		t.Fatal("expected leader task runner to be invoked")
 	}
 }

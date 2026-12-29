@@ -44,7 +44,7 @@ var (
 // transaction that changes the subscriptions, so provenance never drifts from
 // them. DeleteSources only removes subscriptions the plugin created.
 type SourceManager interface {
-	SaveSources(workspaceID uint, urls []string, tagIDs []uint64, afterSave func(tx *gorm.DB, sites []domain.ScrapeSite) error) ([]domain.ScrapeSite, error)
+	SaveSources(ctx context.Context, workspaceID uint, urls []string, tagIDs []uint64, afterSave func(tx *gorm.DB, sites []domain.ScrapeSite) error) ([]domain.ScrapeSite, error)
 	DeleteSources(ctx context.Context, workspaceID uint, siteIDs []uint64, afterDelete func(tx *gorm.DB, deleted []uint64) error) ([]domain.ScrapeSite, error)
 	DeleteOrphans(ctx context.Context) (int64, error)
 	EnqueueSources(sites []domain.ScrapeSite) error
@@ -53,8 +53,8 @@ type SourceManager interface {
 
 type defaultSourceManager struct{}
 
-func (defaultSourceManager) SaveSources(workspaceID uint, urls []string, tagIDs []uint64, afterSave func(tx *gorm.DB, sites []domain.ScrapeSite) error) ([]domain.ScrapeSite, error) {
-	return scrapestore.SaveManagedScrapingSources(workspaceID, urls, domain.ScrapeFetchHTTP, tagIDs, domain.ScrapeSourceManagedBySearXNG, afterSave)
+func (defaultSourceManager) SaveSources(ctx context.Context, workspaceID uint, urls []string, tagIDs []uint64, afterSave func(tx *gorm.DB, sites []domain.ScrapeSite) error) ([]domain.ScrapeSite, error) {
+	return scrapestore.SaveManagedScrapingSources(ctx, workspaceID, urls, domain.ScrapeFetchHTTP, tagIDs, domain.ScrapeSourceManagedBySearXNG, afterSave)
 }
 
 func (defaultSourceManager) DeleteSources(ctx context.Context, workspaceID uint, siteIDs []uint64, afterDelete func(tx *gorm.DB, deleted []uint64) error) ([]domain.ScrapeSite, error) {
@@ -866,6 +866,11 @@ func (s *Service) runCycleLocked(ctx context.Context) (RunSummary, error) {
 	}
 
 	if len(rejectedRecords) > 0 || len(toAdd) > 0 {
+		// Accepted probes do not look at ctx, so a run canceled during its last
+		// wave arrives here with results. Another leader may be running already.
+		if ctx.Err() != nil {
+			return RunSummary{}, ctx.Err()
+		}
 		// Searches and probes can take minutes. Discard their results if an
 		// admin disabled or retargeted the plugin meanwhile.
 		if latest := s.currentConfig(); !latest.Active() || latest.TargetWorkspaceID != cfg.TargetWorkspaceID {
@@ -891,7 +896,12 @@ func (s *Service) runCycleLocked(ctx context.Context) (RunSummary, error) {
 
 		// Provenance commits in the subscription transaction, so every
 		// plugin-managed subscription counts toward the cap and stays prunable.
-		sites, saveErr := s.sources.SaveSources(cfg.TargetWorkspaceID, urlsToAdd, cfg.AutoTagIDs, func(tx *gorm.DB, saved []domain.ScrapeSite) error {
+		sites, saveErr := s.sources.SaveSources(ctx, cfg.TargetWorkspaceID, urlsToAdd, cfg.AutoTagIDs, func(tx *gorm.DB, saved []domain.ScrapeSite) error {
+			// The workspace may have gained a non-admin member or invitation
+			// since the check at the start of the run. Its row is locked now.
+			if err := validateTargetWorkspace(tx, cfg.TargetWorkspaceID, cfg.AutoTagIDs); err != nil {
+				return err
+			}
 			records := make([]discoveredSourceRecord, 0, len(saved))
 			for _, site := range saved {
 				records = append(records, discoveredSourceRecord{
@@ -903,11 +913,18 @@ func (s *Service) runCycleLocked(ctx context.Context) (RunSummary, error) {
 			return recordDiscoveredSources(tx, cfg.TargetWorkspaceID, records, now)
 		})
 		if saveErr != nil {
+			if ctx.Err() != nil {
+				return RunSummary{}, ctx.Err()
+			}
 			persistError(saveErr, queriesAttempted, len(candidates), prunedCount)
 			return RunSummary{}, saveErr
 		}
 
 		if len(sites) > 0 {
+			if ctx.Err() != nil {
+				s.rollbackSavedSources(ctx, cfg.TargetWorkspaceID, sites)
+				return RunSummary{}, ctx.Err()
+			}
 			if enqueueErr := s.sources.EnqueueSources(sites); enqueueErr != nil {
 				s.rollbackSavedSources(ctx, cfg.TargetWorkspaceID, sites)
 				persistError(enqueueErr, queriesAttempted, len(candidates), prunedCount)
@@ -1073,7 +1090,8 @@ type pendingPrune struct {
 }
 
 // rollbackSavedSources undoes a run's new subscriptions and their provenance
-// when the scrape queue rejects them, matching the manual import path.
+// when the run is canceled before it queues them or the scrape queue rejects
+// them, matching the manual import path. It also runs after ctx is canceled.
 func (s *Service) rollbackSavedSources(ctx context.Context, workspaceID uint, sites []domain.ScrapeSite) {
 	siteIDs := make([]uint64, 0, len(sites))
 	for _, site := range sites {

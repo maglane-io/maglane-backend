@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,9 @@ import (
 const (
 	maxMindDownloadURL = "https://download.maxmind.com/app/geoip_download"
 	userAgent          = "maglane-geolite-updater/1.0"
+	// The limit net/http applies without a redirect policy.
+	maxDownloadRedirects = 10
+	redactedLicenseKey   = "[redacted]"
 )
 
 var (
@@ -91,19 +95,29 @@ func UpdateDatabases(ctx context.Context) (bool, error) {
 func downloadEdition(ctx context.Context, apiKey string, target downloadTarget) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, buildDownloadURL(apiKey, target.editionID), nil)
 	if err != nil {
-		return fmt.Errorf("create request: %w", err)
+		return fmt.Errorf("download %s: create request: %w", target.editionID, sanitizeDownloadError(err, apiKey))
 	}
 	req.Header.Set("User-Agent", userAgent)
 
-	resp, err := httpClient.Do(req)
+	// MaxMind redirects downloads to its storage host. The Referer header would
+	// send that host the first URL, which contains the license key.
+	client := *httpClient
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		req.Header.Del("Referer")
+		if len(via) >= maxDownloadRedirects {
+			return fmt.Errorf("stopped after %d redirects", maxDownloadRedirects)
+		}
+		return nil
+	}
+	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("download %s: %w", target.editionID, err)
+		return fmt.Errorf("download %s: %w", target.editionID, sanitizeDownloadError(err, apiKey))
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return fmt.Errorf("download %s: unexpected status %d: %s", target.editionID, resp.StatusCode, strings.TrimSpace(string(body)))
+		return fmt.Errorf("download %s: unexpected status %d: %s", target.editionID, resp.StatusCode, redactLicenseKey(strings.TrimSpace(string(body)), apiKey))
 	}
 
 	gzipReader, err := gzip.NewReader(resp.Body)
@@ -171,6 +185,24 @@ func writeToFile(destPath string, data io.Reader) error {
 	}
 
 	return nil
+}
+
+// sanitizeDownloadError keeps the cause of a failed request but not its URL,
+// which contains the license key or, after a redirect, a signed storage URL.
+func sanitizeDownloadError(err error, apiKey string) error {
+	var urlErr *url.Error
+	for errors.As(err, &urlErr) {
+		err = urlErr.Err
+	}
+	// A cause can quote server data, such as a malformed redirect target.
+	if text := redactLicenseKey(err.Error(), apiKey); text != err.Error() {
+		return errors.New(text)
+	}
+	return err
+}
+
+func redactLicenseKey(text, apiKey string) string {
+	return strings.ReplaceAll(text, apiKey, redactedLicenseKey)
 }
 
 func buildDownloadURL(apiKey, edition string) string {

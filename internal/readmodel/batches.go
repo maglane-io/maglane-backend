@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"maglane/internal/domain"
 	"maglane/internal/platform/pg"
 
 	"gorm.io/gorm"
@@ -94,7 +93,9 @@ func refreshWorkspaceProxyFilterPairs(tx *gorm.DB, pairs []readModelProjectionPa
 	if tx == nil || len(pairs) == 0 {
 		return nil
 	}
-	if !tx.Migrator().HasTable(&domain.WorkspaceProxyFilterIndex{}) {
+	if exists, err := hasTable(tx, "user_proxy_filter_indexes"); err != nil {
+		return err
+	} else if !exists {
 		return tx.Statement.Context.Err()
 	}
 	values := make([]string, len(pairs))
@@ -117,8 +118,11 @@ JOIN LATERAL (
 }
 
 func refreshAllWorkspaceProxyFilterIndexesBounded(db *gorm.DB) error {
-	if db == nil || !db.Migrator().HasTable(&domain.WorkspaceProxyFilterIndex{}) {
+	if db == nil {
 		return nil
+	}
+	if exists, err := hasTable(db, "user_proxy_filter_indexes"); err != nil || !exists {
+		return err
 	}
 	var after readModelProjectionPair
 	for {
@@ -153,12 +157,13 @@ func RefreshReadModelIndexes(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	db := pg.DB.WithContext(ctx)
-	for _, model := range []any{&domain.WorkspaceProxyFilterIndex{}, &domain.WorkspaceScrapeSourceStat{}} {
-		if !db.Migrator().HasTable(model) {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			return fmt.Errorf("read model: required repair table for %T is missing", model)
+	for _, table := range []string{"user_proxy_filter_indexes", "user_scrape_source_stats"} {
+		exists, err := hasTable(db, table)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return fmt.Errorf("read model: required repair table %s is missing", table)
 		}
 	}
 	for _, repair := range []struct {

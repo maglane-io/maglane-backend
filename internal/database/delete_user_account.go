@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"maglane/internal/domain"
 	"maglane/internal/platform/pg"
@@ -270,30 +271,34 @@ func deleteWorkspaceOwnedResources(tx *gorm.DB, workspaceIDs []uint) error {
 	return nil
 }
 
+// loadProxyQueueChanges loads and hydrates one bounded chunk at a time, so an
+// account can own more routes than one statement can bind. After an error the
+// results hold the chunks loaded before it.
 func loadProxyQueueChanges(tx *gorm.DB, proxyIDs []int) (inactive, refresh []domain.Proxy, err error) {
-	if len(proxyIDs) == 0 {
-		return nil, nil, nil
-	}
+	for chunk := range slices.Chunk(proxyIDs, pg.DeleteChunkSize) {
+		var chunkInactive, chunkRefresh []domain.Proxy
+		if err = tx.
+			Where("id IN ?", chunk).
+			Where("NOT EXISTS (SELECT 1 FROM user_proxies up WHERE up.proxy_id = proxies.id AND up.state = ?)", domain.ManagedProxyStateActive).
+			Find(&chunkInactive).Error; err != nil {
+			return inactive, refresh, err
+		}
 
-	if err = tx.
-		Where("id IN ?", proxyIDs).
-		Where("NOT EXISTS (SELECT 1 FROM user_proxies up WHERE up.proxy_id = proxies.id AND up.state = ?)", domain.ManagedProxyStateActive).
-		Find(&inactive).Error; err != nil {
-		return nil, nil, err
-	}
-
-	if err = tx.
-		Distinct("proxies.*").
-		Joins("JOIN user_proxies active_up ON active_up.proxy_id = proxies.id AND active_up.state = ?", domain.ManagedProxyStateActive).
-		Where("proxies.id IN ?", proxyIDs).
-		Find(&refresh).Error; err != nil {
-		return nil, nil, err
-	}
-	if err = hydrateActiveProxyWorkspaces(tx, refresh); err != nil {
-		return nil, nil, err
-	}
-	if err = hydrateProxyCredentials(tx, refresh, 0); err != nil {
-		return nil, nil, err
+		if err = tx.
+			Distinct("proxies.*").
+			Joins("JOIN user_proxies active_up ON active_up.proxy_id = proxies.id AND active_up.state = ?", domain.ManagedProxyStateActive).
+			Where("proxies.id IN ?", chunk).
+			Find(&chunkRefresh).Error; err != nil {
+			return inactive, refresh, err
+		}
+		if err = hydrateActiveProxyWorkspaces(tx, chunkRefresh); err != nil {
+			return inactive, refresh, err
+		}
+		if err = hydrateProxyCredentials(tx, chunkRefresh, 0); err != nil {
+			return inactive, refresh, err
+		}
+		inactive = append(inactive, chunkInactive...)
+		refresh = append(refresh, chunkRefresh...)
 	}
 	return inactive, refresh, nil
 }

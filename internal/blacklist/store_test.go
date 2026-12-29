@@ -2,6 +2,8 @@ package blacklist
 
 import (
 	"net/netip"
+	"slices"
+	"strings"
 	"testing"
 
 	"maglane/internal/domain"
@@ -40,6 +42,24 @@ func TestBlacklistNormalizationAcceptsBothAddressFamilies(t *testing.T) {
 		if _, found := seen[expected]; !found {
 			t.Errorf("deduped ranges do not contain %q: %#v", expected, ranges)
 		}
+	}
+}
+
+func TestDedupeRecordsEverySourceThatFitsTheColumn(t *testing.T) {
+	long := "https://long.example/" + strings.Repeat("x", maxBlacklistSourceLength)
+	var ips []domain.BlacklistedIP
+	var ranges []domain.BlacklistedRange
+	for _, source := range []string{"https://one.example", long, "https://two.example", "https://one.example"} {
+		ips = append(ips, domain.BlacklistedIP{IP: "192.0.2.1", Source: source})
+		ranges = append(ranges, domain.BlacklistedRange{CIDR: "192.0.2.0/24", Source: source})
+	}
+
+	want := []string{"https://one.example", "https://two.example"}
+	if got := strings.Split(dedupeIPs(ips)[0].Source, blacklistSourceSeparator); !slices.Equal(got, want) {
+		t.Errorf("address sources = %q, want %q", got, want)
+	}
+	if got := strings.Split(dedupeRanges(ranges)[0].Source, blacklistSourceSeparator); !slices.Equal(got, want) {
+		t.Errorf("range sources = %q, want %q", got, want)
 	}
 }
 

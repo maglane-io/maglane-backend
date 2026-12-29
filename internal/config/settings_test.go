@@ -133,8 +133,8 @@ func TestSetConfig_DoesNotPersistConfigWhenBroadcastFails(t *testing.T) {
 	}
 
 	origBroadcast := broadcastConfigUpdateFn
-	broadcastConfigUpdateFn = func(_ []byte) error {
-		return errors.New("broadcast failed")
+	broadcastConfigUpdateFn = func(string, []byte) (bool, error) {
+		return false, errors.New("broadcast failed")
 	}
 	t.Cleanup(func() {
 		broadcastConfigUpdateFn = origBroadcast
@@ -194,8 +194,8 @@ func TestSetConfig_SucceedsWhenPostRenamePermissionEnforcementFails(t *testing.T
 	}
 
 	origBroadcast := broadcastConfigUpdateFn
-	broadcastConfigUpdateFn = func(_ []byte) error {
-		return nil
+	broadcastConfigUpdateFn = func(string, []byte) (bool, error) {
+		return true, nil
 	}
 	t.Cleanup(func() {
 		broadcastConfigUpdateFn = origBroadcast

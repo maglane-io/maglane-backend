@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/log"
@@ -21,6 +22,15 @@ import (
 const (
 	blacklistInsertBatchSize     = 500
 	blacklistRangeQueryBatchSize = 100
+	// blacklistQueryBatchSize bounds the addresses or proxy IDs bound to one
+	// statement. PostgreSQL accepts at most 65535 parameters.
+	blacklistQueryBatchSize = 10000
+
+	// blacklistSourceSeparator joins the sources of an entry that several lists
+	// contain. No request can be made to a URL that holds a newline.
+	blacklistSourceSeparator = "\n"
+	// maxBlacklistSourceLength is the width of the source columns.
+	maxBlacklistSourceLength = 512
 )
 
 // ListBlacklistedIPs returns all stored blacklist entries as normalized IP strings.
@@ -82,7 +92,69 @@ func ListBlacklistedRanges(ctx context.Context) ([]domain.BlacklistedRange, erro
 	return ranges, nil
 }
 
+// listEntriesFromSources returns the stored entries that at least one of the
+// given sources reported, attributed to those sources only.
+func listEntriesFromSources(ctx context.Context, sources []string) ([]domain.BlacklistedIP, []domain.BlacklistedRange, error) {
+	if pg.DB == nil {
+		return nil, nil, errors.New("database not initialised")
+	}
+
+	db := pg.DB
+	if ctx != nil {
+		db = db.WithContext(ctx)
+	}
+
+	var storedIPs []domain.BlacklistedIP
+	if err := db.Select("ip", "source").Find(&storedIPs).Error; err != nil {
+		return nil, nil, err
+	}
+	storedRanges, err := ListBlacklistedRanges(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var ips []domain.BlacklistedIP
+	for _, entry := range storedIPs {
+		if source := commonSources(entry.Source, sources); source != "" {
+			ips = append(ips, domain.BlacklistedIP{IP: entry.IP, Source: source})
+		}
+	}
+	var ranges []domain.BlacklistedRange
+	for _, entry := range storedRanges {
+		if source := commonSources(entry.Source, sources); source != "" {
+			ranges = append(ranges, domain.BlacklistedRange{CIDR: entry.CIDR, Source: source})
+		}
+	}
+	return ips, ranges, nil
+}
+
+// commonSources reduces a stored source value to the given sources.
+func commonSources(stored string, sources []string) string {
+	var common []string
+	for source := range strings.SplitSeq(stored, blacklistSourceSeparator) {
+		if slices.Contains(sources, source) {
+			common = append(common, source)
+		}
+	}
+	return strings.Join(common, blacklistSourceSeparator)
+}
+
+// mergeSources adds sources to a stored source value. A source that does not
+// fit the column is left out.
+func mergeSources(stored, added string) string {
+	for source := range strings.SplitSeq(added, blacklistSourceSeparator) {
+		if slices.Contains(strings.Split(stored, blacklistSourceSeparator), source) {
+			continue
+		}
+		if merged := stored + blacklistSourceSeparator + source; len(merged) <= maxBlacklistSourceLength {
+			stored = merged
+		}
+	}
+	return stored
+}
+
 // ReplaceBlacklistData truncates and bulk-loads blacklist entries using COPY (or a batch fallback).
+// Either way it runs in one transaction, so a failure keeps the previous entries.
 func ReplaceBlacklistData(ctx context.Context, ips []domain.BlacklistedIP, ranges []domain.BlacklistedRange) (int, int, error) {
 	if pg.DB == nil {
 		return 0, 0, errors.New("database not initialised")
@@ -148,33 +220,29 @@ func replaceBlacklistWithBatches(ctx context.Context, ips []domain.BlacklistedIP
 		db = db.WithContext(ctx)
 	}
 
-	if err := db.Exec("TRUNCATE TABLE blacklisted_ips, blacklisted_ranges RESTART IDENTITY").Error; err != nil {
+	filtered := make([]domain.BlacklistedRange, 0, len(ranges))
+	for _, r := range ranges {
+		if r.CIDR == "" {
+			continue
+		}
+		filtered = append(filtered, r)
+	}
+
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("TRUNCATE TABLE blacklisted_ips, blacklisted_ranges RESTART IDENTITY").Error; err != nil {
+			return err
+		}
+		if len(ips) > 0 {
+			if err := tx.CreateInBatches(ips, blacklistInsertBatchSize).Error; err != nil {
+				return err
+			}
+		}
+		return insertBlacklistRanges(tx, filtered, blacklistInsertBatchSize)
+	})
+	if err != nil {
 		return 0, 0, err
 	}
-
-	if len(ips) > 0 {
-		if err := db.CreateInBatches(ips, blacklistInsertBatchSize).Error; err != nil {
-			return 0, 0, err
-		}
-	}
-
-	if len(ranges) > 0 {
-		filtered := make([]domain.BlacklistedRange, 0, len(ranges))
-		for _, r := range ranges {
-			if r.CIDR == "" {
-				continue
-			}
-			filtered = append(filtered, r)
-		}
-		if len(filtered) > 0 {
-			if err := insertBlacklistRanges(db, filtered, blacklistInsertBatchSize); err != nil {
-				return len(ips), 0, err
-			}
-			return len(ips), len(filtered), nil
-		}
-	}
-
-	return len(ips), 0, nil
+	return len(ips), len(filtered), nil
 }
 
 func insertBlacklistRanges(db *gorm.DB, ranges []domain.BlacklistedRange, batchSize int) error {
@@ -232,7 +300,9 @@ func dedupeIPs(ips []domain.BlacklistedIP) []domain.BlacklistedIP {
 		if normalized == "" {
 			continue
 		}
-		if _, ok := seen[normalized]; ok {
+		if existing, ok := seen[normalized]; ok {
+			existing.Source = mergeSources(existing.Source, ip.Source)
+			seen[normalized] = existing
 			continue
 		}
 		ip.IP = normalized
@@ -257,7 +327,8 @@ func dedupeRanges(ranges []domain.BlacklistedRange) []domain.BlacklistedRange {
 		if err != nil {
 			continue
 		}
-		if _, ok := seenCIDR[cidr]; ok {
+		if source, ok := seenCIDR[cidr]; ok {
+			seenCIDR[cidr] = mergeSources(source, r.Source)
 			continue
 		}
 		seenCIDR[cidr] = r.Source
@@ -296,10 +367,12 @@ func RemoveProxiesByIPs(ctx context.Context, ips []string) (int64, []domain.Prox
 	}
 
 	var proxies []domain.Proxy
-	if err := db.Preload("Workspaces").
-		Where("ip_address IN ?", normalized).
-		Find(&proxies).Error; err != nil {
-		return 0, nil, err
+	for batch := range slices.Chunk(normalized, blacklistQueryBatchSize) {
+		matched, err := loadProxiesWithWorkspaces(db, "ip_address IN ?", batch)
+		if err != nil {
+			return 0, nil, err
+		}
+		proxies = append(proxies, matched...)
 	}
 
 	if len(proxies) == 0 {
@@ -449,6 +522,25 @@ func RemoveProxiesByRanges(ctx context.Context, ranges []domain.BlacklistedRange
 	return totalRemoved, orphaned, nil
 }
 
+// loadProxiesWithWorkspaces loads the matching proxies in chunks, because
+// preloading their workspaces binds one parameter per proxy.
+func loadProxiesWithWorkspaces(db *gorm.DB, condition string, args ...any) ([]domain.Proxy, error) {
+	var ids []uint64
+	if err := db.Model(&domain.Proxy{}).Where(condition, args...).Pluck("id", &ids).Error; err != nil {
+		return nil, err
+	}
+
+	proxies := make([]domain.Proxy, 0, len(ids))
+	for chunk := range slices.Chunk(ids, blacklistQueryBatchSize) {
+		var loaded []domain.Proxy
+		if err := db.Preload("Workspaces").Where("id IN ?", chunk).Find(&loaded).Error; err != nil {
+			return nil, err
+		}
+		proxies = append(proxies, loaded...)
+	}
+	return proxies, nil
+}
+
 func findProxiesInIPRanges(db *gorm.DB, prefixes []netip.Prefix) ([]domain.Proxy, error) {
 	if pg.IsPostgresDialect(db) {
 		proxyByID := make(map[uint64]domain.Proxy)
@@ -465,10 +557,8 @@ func findProxiesInIPRanges(db *gorm.DB, prefixes []netip.Prefix) ([]domain.Proxy
 				args = append(args, prefix.String())
 			}
 
-			var batch []domain.Proxy
-			if err := db.Preload("Workspaces").
-				Where("("+strings.Join(conditions, " OR ")+")", args...).
-				Find(&batch).Error; err != nil {
+			batch, err := loadProxiesWithWorkspaces(db, "("+strings.Join(conditions, " OR ")+")", args...)
+			if err != nil {
 				return nil, err
 			}
 			for _, proxy := range batch {

@@ -140,6 +140,7 @@ func (m *Manager) startServer(rotator domain.RotatingProxy) error {
 
 	server := newProxyServer(rotator)
 	server.traffic = m.traffic
+	server.onFailure = m.unregister
 	if err := server.Start(); err != nil {
 		return err
 	}
@@ -170,6 +171,21 @@ func (m *Manager) Remove(rotatorID uint64) {
 	log.Info("rotating proxy server stopped", "rotator_id", rotatorID)
 }
 
+// unregister drops a server whose listener failed, so that the next
+// reconciliation starts it again. By then the server may have been removed or
+// replaced; a replacement stays.
+func (m *Manager) unregister(server *proxyServer) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.servers[server.rotator.ID] != server {
+		return
+	}
+	server.Stop()
+	delete(m.servers, server.rotator.ID)
+	log.Warn("rotating proxy server failed and was unregistered", "rotator_id", server.rotator.ID, "port", server.rotator.ListenPort)
+}
+
 func (m *Manager) StopAll() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -189,6 +205,8 @@ type proxyServer struct {
 	listener                net.Listener
 	httpServer              *http.Server
 	http3Server             *http3.Server
+	packetConn              net.PacketConn     // the UDP socket of http3Server, which does not close it
+	onFailure               func(*proxyServer) // called when the listener ends without Stop
 	socksWorkerSem          chan struct{}
 	lastSocksConcurrencyLog atomic.Int64
 	closeOnce               sync.Once
@@ -239,6 +257,7 @@ func (ps *proxyServer) startHTTPServer() error {
 	go func() {
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("rotating proxy server: serve error", "rotator_id", ps.rotator.ID, "error", err)
+			ps.failed()
 		}
 	}()
 
@@ -294,8 +313,12 @@ func (ps *proxyServer) startHTTP3Server(transport string) error {
 		handler.ServeHTTP(w, r)
 	})
 
+	packetConn, err := net.ListenPacket("udp", address)
+	if err != nil {
+		return err
+	}
+
 	server := &http3.Server{
-		Addr:            address,
 		Handler:         httpHandler,
 		TLSConfig:       tlsConfig,
 		QUICConfig:      &quic.Config{EnableDatagrams: enableDatagrams},
@@ -304,15 +327,23 @@ func (ps *proxyServer) startHTTP3Server(transport string) error {
 		MaxHeaderBytes:  http.DefaultMaxHeaderBytes,
 	}
 
+	ps.packetConn = packetConn
 	ps.http3Server = server
 
 	go func() {
-		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := server.Serve(packetConn); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("rotating proxy server: http3 serve error", "rotator_id", ps.rotator.ID, "error", err)
+			ps.failed()
 		}
 	}()
 
 	return nil
+}
+
+func (ps *proxyServer) failed() {
+	if ps.onFailure != nil {
+		ps.onFailure(ps)
+	}
 }
 
 func (ps *proxyServer) Stop() {
@@ -330,6 +361,10 @@ func (ps *proxyServer) Stop() {
 			if err := ps.http3Server.Close(); err != nil {
 				log.Error("rotating proxy server http3 close", "rotator_id", ps.rotator.ID, "error", err)
 			}
+		}
+		// Closing the socket here frees the port before a replacement binds it.
+		if ps.packetConn != nil {
+			_ = ps.packetConn.Close()
 		}
 		if ps.listener != nil {
 			_ = ps.listener.Close()

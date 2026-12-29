@@ -17,7 +17,7 @@ app/version: 2
 auth: 6
 blacklist: 6
 checkerconfig: 4
-config: 18
+config: 17
 database: 4
 domain: 8
 evidence: 2
