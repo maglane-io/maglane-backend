@@ -8,12 +8,6 @@ import (
 	"gorm.io/gorm"
 )
 
-// applyReputationFilters narrows proxy queries to entries whose overall reputation labels match any of the provided labels.
-// Accepts "good", "neutral", "poor", and "unknown" (case-insensitive). "unknown" also covers proxies without reputation rows.
-func applyReputationFilters(query *gorm.DB, labels []string) *gorm.DB {
-	return applyReputationFiltersOnColumn(query, "proxies.id", labels)
-}
-
 func applyReputationFiltersOnColumn(query *gorm.DB, proxyIDColumn string, labels []string) *gorm.DB {
 	finalLabels := normalizedReputationLabelsForSQL(labels)
 	if len(finalLabels) == 0 {

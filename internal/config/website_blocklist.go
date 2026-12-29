@@ -19,30 +19,25 @@ func init() {
 	websiteBlocklistSet.Store(make(map[string]struct{}))
 }
 
-// NormalizeWebsiteBlacklist trims, lowercases, and deduplicates host entries.
-func NormalizeWebsiteBlacklist(entries []string) []string {
-	return normalizeWebsiteEntries(entries)
-}
-
 // NewWebsiteBlocklistSet builds a lookup set from the provided entries.
 func NewWebsiteBlocklistSet(entries []string) map[string]struct{} {
-	return buildWebsiteBlocklist(normalizeWebsiteEntries(entries))
+	set := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		if host := normalizeHostname(entry); host != "" {
+			set[host] = struct{}{}
+		}
+	}
+	return set
 }
 
 // updateWebsiteBlocklist refreshes the in-memory set from the persisted config.
 func updateWebsiteBlocklist(entries []string) {
-	normalized := normalizeWebsiteEntries(entries)
-	websiteBlocklistSet.Store(buildWebsiteBlocklist(normalized))
+	websiteBlocklistSet.Store(NewWebsiteBlocklistSet(entries))
 }
 
 // IsWebsiteBlocked reports whether the given URL or hostname matches the configured blacklist.
 func IsWebsiteBlocked(rawURL string) bool {
-	return isWebsiteBlocked(rawURL, websiteBlocklistSet.Load().(map[string]struct{}))
-}
-
-// IsWebsiteBlockedForSet reports whether the URL or hostname matches the provided blocklist set.
-func IsWebsiteBlockedForSet(rawURL string, blockedSet map[string]struct{}) bool {
-	return isWebsiteBlocked(rawURL, blockedSet)
+	return IsWebsiteBlockedForSet(rawURL, websiteBlocklistSet.Load().(map[string]struct{}))
 }
 
 // FindBlockedURLs returns the subset of urls whose host is present in the given blocklist set.
@@ -53,14 +48,15 @@ func FindBlockedURLs(urls []string, blockedSet map[string]struct{}) []string {
 
 	var blocked []string
 	for _, raw := range urls {
-		if isWebsiteBlocked(raw, blockedSet) {
+		if IsWebsiteBlockedForSet(raw, blockedSet) {
 			blocked = append(blocked, raw)
 		}
 	}
 	return blocked
 }
 
-func isWebsiteBlocked(rawURL string, blockedSet map[string]struct{}) bool {
+// IsWebsiteBlockedForSet checks a URL or hostname against an explicit blocklist.
+func IsWebsiteBlockedForSet(rawURL string, blockedSet map[string]struct{}) bool {
 	if len(blockedSet) == 0 {
 		return false
 	}
@@ -73,18 +69,8 @@ func isWebsiteBlocked(rawURL string, blockedSet map[string]struct{}) bool {
 	return isHostBlocked(host, blockedSet)
 }
 
-func buildWebsiteBlocklist(entries []string) map[string]struct{} {
-	set := make(map[string]struct{}, len(entries))
-	for _, host := range entries {
-		if host == "" {
-			continue
-		}
-		set[host] = struct{}{}
-	}
-	return set
-}
-
-func normalizeWebsiteEntries(entries []string) []string {
+// NormalizeWebsiteBlacklist returns unique canonical hostnames in input order.
+func NormalizeWebsiteBlacklist(entries []string) []string {
 	unique := make(map[string]struct{}, len(entries))
 	normalized := make([]string, 0, len(entries))
 

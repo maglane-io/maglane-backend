@@ -33,11 +33,6 @@ func GetWorkspaceProxyCount(workspaceID uint) int64 {
 	return count
 }
 
-func GetProxyInfoPage(workspaceID uint, page int) []dto.ProxyInfo {
-	proxies, _ := GetProxyInfoPageWithCount(workspaceID, page)
-	return proxies
-}
-
 func GetProxyInfoPageWithCount(workspaceID uint, page int) ([]dto.ProxyInfo, int64) {
 	return GetProxyInfoPageWithFilters(workspaceID, page, proxiesPerPage, "", dto.ProxyListFilters{})
 }
@@ -49,24 +44,8 @@ func GetProxyInfoPageWithFilters(workspaceID uint, page int, pageSize int, searc
 	})
 }
 
-func GetProxyInfoPageWithFiltersAndOptions(
-	workspaceID uint,
-	page int,
-	pageSize int,
-	search string,
-	filters dto.ProxyListFilters,
-	options ProxyPageQueryOptions,
-) ([]dto.ProxyInfo, int64) {
-	if page < 1 {
-		page = 1
-	}
-	if pageSize <= 0 || pageSize > maxProxiesPerPage {
-		pageSize = proxiesPerPage
-	}
-
-	options = normalizeProxyPageQueryOptions(options)
-
-	query := pg.DB.Table("user_proxy_filter_indexes ufi").
+func proxyPageQuery(workspaceID uint) *gorm.DB {
+	return pg.DB.Table("user_proxy_filter_indexes ufi").
 		Select(
 			"ufi.proxy_id AS id, "+
 				"ufi.state AS state, "+
@@ -87,7 +66,26 @@ func GetProxyInfoPageWithFiltersAndOptions(
 		).
 		Joins("JOIN workspaces cw ON cw.id = ufi.workspace_id").
 		Where("ufi.workspace_id = ?", workspaceID)
+}
 
+func GetProxyInfoPageWithFiltersAndOptions(
+	workspaceID uint,
+	page int,
+	pageSize int,
+	search string,
+	filters dto.ProxyListFilters,
+	options ProxyPageQueryOptions,
+) ([]dto.ProxyInfo, int64) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize <= 0 || pageSize > maxProxiesPerPage {
+		pageSize = proxiesPerPage
+	}
+
+	options = normalizeProxyPageQueryOptions(options)
+
+	query := proxyPageQuery(workspaceID)
 	query = applyProxyPageSort(query, options)
 
 	filterQuery := buildProxyListFilterQuery(workspaceID, filters)
@@ -99,101 +97,52 @@ func GetProxyInfoPageWithFiltersAndOptions(
 		}
 	}
 
-	rows := make([]dto.ProxyInfoRow, 0)
-	normalizedSearch := strings.TrimSpace(search)
-	lowerSearch := strings.ToLower(normalizedSearch)
-
-	if normalizedSearch == "" {
-		offset := (page - 1) * pageSize
-		query = query.Offset(offset).Limit(pageSize)
-		if err := query.Scan(&rows).Error; err != nil {
-			return []dto.ProxyInfo{}, 0
-		}
-
-		proxies := proxyInfoRowsToDTO(rows)
-		if options.IncludeReputation {
-			attachReputationsToProxyInfos(proxies)
-		}
-		attachProxyTagsForResponse(workspaceID, proxies)
-		if filterQuery == nil {
-			total := GetWorkspaceProxyCount(workspaceID)
-			return proxies, total
-		}
-
-		var total int64
-		if len(filters.ReputationLabels) > 0 {
-			if err := pg.DB.Table("(?) AS filtered", filterQuery.Select("ufi.proxy_id").Group("ufi.proxy_id")).Count(&total).Error; err != nil {
-				return proxies, 0
-			}
-		} else if err := filterQuery.Count(&total).Error; err != nil {
-			return proxies, 0
-		}
-		return proxies, total
-	}
-
-	if !isLikelyProxyIPSearch(lowerSearch) {
-		matchedProxyIDs, indexed := buildProxySearchIDQuery(workspaceID, filterQuery, lowerSearch)
-
-		var total int64
-		if err := matchedProxyIDs.Session(&gorm.Session{}).Select("*").Count(&total).Error; err != nil {
-			return []dto.ProxyInfo{}, 0
-		}
-
-		if total == 0 {
-			return []dto.ProxyInfo{}, 0
-		}
-
-		offset := (page - 1) * pageSize
-		pageQuery := query
-		if (indexed && total <= 1000) || len(filters.ReputationLabels) > 0 {
-			pageQuery = pageQuery.Joins("JOIN (?) AS matched ON matched.id = ufi.proxy_id", matchedProxyIDs)
-		} else {
-			pageQuery = applyProxySearchQueryForWorkspace(pageQuery, workspaceID, lowerSearch)
-		}
-		if err := pageQuery.
-			Offset(offset).
-			Limit(pageSize).
-			Scan(&rows).Error; err != nil {
-			return []dto.ProxyInfo{}, 0
-		}
-
-		proxies := proxyInfoRowsToDTO(rows)
-		if options.IncludeReputation {
-			attachReputationsToProxyInfos(proxies)
-		}
-		attachProxyTagsForResponse(workspaceID, proxies)
-		return proxies, total
-	}
-
-	network, fallbackPrefix, exact, ok := buildIPSearchNetwork(lowerSearch)
-	if !ok {
-		return []dto.ProxyInfo{}, 0
-	}
-
-	matchedProxyIDs := buildProxyIPSearchIDQuery(workspaceID, filterQuery, network, fallbackPrefix, lowerSearch, exact)
-
+	lowerSearch := strings.ToLower(strings.TrimSpace(search))
 	var total int64
-	if err := pg.DB.Table("(?) AS matched", matchedProxyIDs).Count(&total).Error; err != nil {
-		return []dto.ProxyInfo{}, 0
-	}
-	if total == 0 {
-		return []dto.ProxyInfo{}, 0
+	if lowerSearch != "" {
+		var matched, countQuery *gorm.DB
+		var indexed bool
+		network, prefix, exact, ipSearch := buildIPSearchNetwork(lowerSearch)
+		if ipSearch {
+			matched = buildProxyIPSearchIDQuery(workspaceID, filterQuery, network, prefix, lowerSearch, exact)
+			countQuery = pg.DB.Table("(?) AS matched", matched)
+		} else {
+			matched, indexed = buildProxySearchIDQuery(workspaceID, filterQuery, lowerSearch)
+			countQuery = matched.Session(&gorm.Session{}).Select("*")
+		}
+		if err := countQuery.Count(&total).Error; err != nil || total == 0 {
+			return []dto.ProxyInfo{}, 0
+		}
+		if ipSearch || (indexed && total <= 1000) || len(filters.ReputationLabels) > 0 {
+			query = query.Joins("JOIN (?) AS matched ON matched.id = ufi.proxy_id", matched)
+		} else {
+			query = applyProxySearchQueryForWorkspace(query, workspaceID, lowerSearch)
+		}
 	}
 
-	offset := (page - 1) * pageSize
-	if err := query.
-		Joins("JOIN (?) AS matched ON matched.id = ufi.proxy_id", matchedProxyIDs).
-		Offset(offset).
-		Limit(pageSize).
-		Scan(&rows).Error; err != nil {
+	rows := make([]dto.ProxyInfoRow, 0)
+	if err := query.Offset((page - 1) * pageSize).Limit(pageSize).Scan(&rows).Error; err != nil {
 		return []dto.ProxyInfo{}, 0
 	}
-
 	proxies := proxyInfoRowsToDTO(rows)
 	if options.IncludeReputation {
 		attachReputationsToProxyInfos(proxies)
 	}
 	attachProxyTagsForResponse(workspaceID, proxies)
+	if lowerSearch != "" {
+		return proxies, total
+	}
+	if filterQuery == nil {
+		return proxies, GetWorkspaceProxyCount(workspaceID)
+	}
+
+	if len(filters.ReputationLabels) > 0 {
+		if err := pg.DB.Table("(?) AS filtered", filterQuery.Select("ufi.proxy_id").Group("ufi.proxy_id")).Count(&total).Error; err != nil {
+			return proxies, 0
+		}
+	} else if err := filterQuery.Count(&total).Error; err != nil {
+		return proxies, 0
+	}
 	return proxies, total
 }
 

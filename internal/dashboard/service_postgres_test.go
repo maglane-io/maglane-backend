@@ -14,6 +14,7 @@ import (
 	"maglane/internal/domain"
 	"maglane/internal/platform/schema"
 	"maglane/internal/readmodel"
+	testdb "maglane/internal/testkit/db"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -24,7 +25,7 @@ import (
 func snapshotFixture(t *testing.T) (*gorm.DB, []domain.Workspace) {
 	t.Helper()
 	db := setupProxyIngestionPostgresTest(t)
-	workspaces := seedCurrentLatestReadTest(t, db)
+	workspaces := testdb.SeedLatestEvidence(t, db)
 	for _, step := range []func(*gorm.DB) error{schema.EnsureReadModelSchema, schema.EnsureDashboardSnapshotSchema} {
 		if err := step(db); err != nil {
 			t.Fatal(err)

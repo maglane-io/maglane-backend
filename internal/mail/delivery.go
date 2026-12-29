@@ -35,7 +35,7 @@ func StartEmailDeliveryRoutine(ctx context.Context) {
 		ctx = context.Background()
 	}
 
-	runEmailDeliveryLoop(ctx)
+	support.RunPeriodic(ctx, resolveEmailOutboxPollInterval(), runEmailDeliveryPass)
 }
 
 func StartEmailDeliveryMaintenanceRoutine(ctx context.Context) {
@@ -44,42 +44,10 @@ func StartEmailDeliveryMaintenanceRoutine(ctx context.Context) {
 	}
 
 	err := support.RunWithLeader(ctx, emailDeliveryMaintenanceLockKey, support.DefaultLeadershipTTL, func(leaderCtx context.Context) {
-		runEmailDeliveryMaintenanceLoop(leaderCtx)
+		support.RunPeriodic(leaderCtx, resolveEmailOutboxPollInterval(), runEmailDeliveryMaintenancePass)
 	})
 	if err != nil && ctx.Err() == nil {
 		log.Error("Email delivery maintenance routine stopped", "error", err)
-	}
-}
-
-func runEmailDeliveryLoop(ctx context.Context) {
-	ticker := time.NewTicker(resolveEmailOutboxPollInterval())
-	defer ticker.Stop()
-
-	runEmailDeliveryPass(ctx)
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			runEmailDeliveryPass(ctx)
-		}
-	}
-}
-
-func runEmailDeliveryMaintenanceLoop(ctx context.Context) {
-	ticker := time.NewTicker(resolveEmailOutboxPollInterval())
-	defer ticker.Stop()
-
-	runEmailDeliveryMaintenancePass(ctx)
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			runEmailDeliveryMaintenancePass(ctx)
-		}
 	}
 }
 
@@ -90,19 +58,10 @@ func runEmailDeliveryPass(ctx context.Context) {
 		log.Error("Failed to claim email outbox messages", "error", err)
 		return
 	}
-	if len(messages) == 0 {
-		updateEmailQueueDepthMetric(ctx)
-		return
-	}
 
 	var wg sync.WaitGroup
 	for _, msg := range messages {
-		msg := msg
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			deliverEmailOutboxMessage(ctx, msg)
-		}()
+		wg.Go(func() { deliverEmailOutboxMessage(ctx, msg) })
 	}
 	wg.Wait()
 
@@ -184,19 +143,21 @@ func updateEmailQueueDepthMetric(ctx context.Context) {
 	support.SetEmailDeliveryQueueDepth(int(count))
 }
 
-func resolveEmailOutboxPollInterval() time.Duration {
-	if raw := support.GetEnv(envEmailOutboxPollInterval, ""); raw != "" {
+func emailDuration(key, secondsKey string, fallback time.Duration) time.Duration {
+	if raw := support.GetEnv(key, ""); raw != "" {
 		if parsed, err := time.ParseDuration(raw); err == nil && parsed > 0 {
 			return parsed
 		}
-		log.Warn("Invalid EMAIL_OUTBOX_POLL_INTERVAL value, falling back to seconds env", "value", raw)
+		log.Warn("Invalid "+key+" value, falling back to seconds env", "value", raw)
 	}
+	if seconds := support.GetEnvInt(secondsKey, 0); seconds > 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	return fallback
+}
 
-	seconds := support.GetEnvInt(envEmailOutboxPollIntervalSeconds, int(defaultEmailOutboxPollInterval/time.Second))
-	if seconds <= 0 {
-		seconds = int(defaultEmailOutboxPollInterval / time.Second)
-	}
-	return time.Duration(seconds) * time.Second
+func resolveEmailOutboxPollInterval() time.Duration {
+	return emailDuration(envEmailOutboxPollInterval, envEmailOutboxPollIntervalSeconds, defaultEmailOutboxPollInterval)
 }
 
 func resolveEmailOutboxBatchSize() int {
@@ -208,18 +169,7 @@ func resolveEmailOutboxBatchSize() int {
 }
 
 func resolveEmailProcessingTimeout() time.Duration {
-	if raw := support.GetEnv(envEmailProcessingTimeout, ""); raw != "" {
-		if parsed, err := time.ParseDuration(raw); err == nil && parsed > 0 {
-			return parsed
-		}
-		log.Warn("Invalid EMAIL_PROCESSING_TIMEOUT value, falling back to seconds env", "value", raw)
-	}
-
-	seconds := support.GetEnvInt(envEmailProcessingTimeoutSeconds, int(defaultEmailProcessingTimeout/time.Second))
-	if seconds <= 0 {
-		seconds = int(defaultEmailProcessingTimeout / time.Second)
-	}
-	return time.Duration(seconds) * time.Second
+	return emailDuration(envEmailProcessingTimeout, envEmailProcessingTimeoutSeconds, defaultEmailProcessingTimeout)
 }
 
 func resolveEmailOutboxRetention() time.Duration {

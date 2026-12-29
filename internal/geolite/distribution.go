@@ -31,7 +31,6 @@ type geoLiteRedisState struct {
 	mu     sync.RWMutex
 	client *redis.Client
 	ctx    context.Context
-	cancel context.CancelFunc
 }
 
 var globalGeoLiteRedis geoLiteRedisState
@@ -48,29 +47,25 @@ func EnableRedisDistribution(ctx context.Context, client *redis.Client) {
 		ctx = context.Background()
 	}
 
-	syncCtx, cancel := context.WithCancel(ctx)
-
 	globalGeoLiteRedis.mu.Lock()
 	if globalGeoLiteRedis.client != nil {
 		globalGeoLiteRedis.mu.Unlock()
-		cancel()
 		return
 	}
 
 	globalGeoLiteRedis.client = client
-	globalGeoLiteRedis.ctx = syncCtx
-	globalGeoLiteRedis.cancel = cancel
+	globalGeoLiteRedis.ctx = ctx
 	globalGeoLiteRedis.mu.Unlock()
 
 	go func() {
-		if updated, err := fetchGeoLiteFromRedis(syncCtx, client, nil); err != nil {
+		if updated, err := fetchGeoLiteFromRedis(ctx, client, nil); err != nil {
 			log.Error("geolite redis sync: initial load failed", "error", err)
 		} else if updated {
 			log.Info("geolite redis sync: loaded databases from redis")
 		}
 	}()
 
-	go subscribeToGeoLiteUpdates(syncCtx, client)
+	go subscribeToGeoLiteUpdates(ctx, client)
 }
 
 // PublishGeoLiteDatabases uploads the current GeoLite databases to Redis and
@@ -91,7 +86,7 @@ func PublishGeoLiteDatabases(ctx context.Context, filenames []string) error {
 		baseCtx = context.Background()
 	}
 
-	opCtx := mergedContext(ctx, baseCtx)
+	opCtx := support.RedisOperationContext(ctx, baseCtx)
 	for _, name := range filenames {
 		path := GeoLiteFilePath(name)
 		data, err := os.ReadFile(path)
@@ -192,19 +187,19 @@ func storeGeoLiteFile(ctx context.Context, client *redis.Client, filename string
 	if len(data) == 0 {
 		return nil
 	}
-	opCtx, cancel := redisTimeoutCtx(ctx)
+	opCtx, cancel := context.WithTimeout(ctx, geoLiteRedisOpTimeout)
 	defer cancel()
 	return client.Set(opCtx, geoLiteRedisKey(filename), data, 0).Err()
 }
 
 func publishGeoLiteNotification(ctx context.Context, client *redis.Client, payload []byte) error {
-	opCtx, cancel := redisTimeoutCtx(ctx)
+	opCtx, cancel := context.WithTimeout(ctx, geoLiteRedisOpTimeout)
 	defer cancel()
 	return client.Publish(opCtx, geoLiteRedisChannel, payload).Err()
 }
 
 func fetchGeoLiteFile(ctx context.Context, client *redis.Client, filename string) ([]byte, error) {
-	opCtx, cancel := redisTimeoutCtx(ctx)
+	opCtx, cancel := context.WithTimeout(ctx, geoLiteRedisOpTimeout)
 	defer cancel()
 	return client.Get(opCtx, geoLiteRedisKey(filename)).Bytes()
 }
@@ -225,25 +220,4 @@ func geoLiteRedisClient() (*redis.Client, context.Context) {
 	globalGeoLiteRedis.mu.RLock()
 	defer globalGeoLiteRedis.mu.RUnlock()
 	return globalGeoLiteRedis.client, globalGeoLiteRedis.ctx
-}
-
-func mergedContext(ctx context.Context, fallback context.Context) context.Context {
-	switch {
-	case ctx != nil && ctx.Err() == nil:
-		return ctx
-	case fallback != nil && fallback.Err() == nil:
-		return fallback
-	default:
-		return context.Background()
-	}
-}
-
-func redisTimeoutCtx(ctx context.Context) (context.Context, context.CancelFunc) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if deadline, hasDeadline := ctx.Deadline(); hasDeadline && time.Until(deadline) <= geoLiteRedisOpTimeout {
-		return ctx, func() {}
-	}
-	return context.WithTimeout(ctx, geoLiteRedisOpTimeout)
 }

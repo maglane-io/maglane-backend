@@ -489,7 +489,7 @@ FROM locked
 WHERE idx.workspace_id = locked.workspace_id
   AND idx.proxy_id = locked.proxy_id
 RETURNING idx.workspace_id, idx.proxy_id
-`, pg.UintArrayLiteral(wsIDs), pg.Uint64ArrayLiteral(proxyIDs), domain.ManagedProxyStatePaused, pauseReason).Scan(&updated).Error; err != nil {
+`, pg.UintArrayLiteral(wsIDs), pg.UintArrayLiteral(proxyIDs), domain.ManagedProxyStatePaused, pauseReason).Scan(&updated).Error; err != nil {
 			return fmt.Errorf("read model: mark paused proxy filter index: %w", err)
 		}
 		if len(updated) == len(chunk) {
@@ -555,7 +555,7 @@ DELETE FROM user_proxy_filter_indexes idx
 USING locked
 WHERE idx.workspace_id = locked.workspace_id
   AND idx.proxy_id = locked.proxy_id
-`, pg.UintArrayLiteral(wsIDs), pg.Uint64ArrayLiteral(proxyIDs)).Error; err != nil {
+`, pg.UintArrayLiteral(wsIDs), pg.UintArrayLiteral(proxyIDs)).Error; err != nil {
 			return fmt.Errorf("read model: delete proxy filter index pairs: %w", err)
 		}
 	}
@@ -950,7 +950,7 @@ JOIN proxy_scrape_site pss ON pss.proxy_id = req.proxy_id
 JOIN user_scrape_site uss
   ON uss.workspace_id = req.workspace_id
  AND uss.scrape_site_id = pss.scrape_site_id
-`, pg.UintArrayLiteral(wsIDs), pg.Uint64ArrayLiteral(proxyIDs)).Scan(&dirty).Error; err != nil {
+`, pg.UintArrayLiteral(wsIDs), pg.UintArrayLiteral(proxyIDs)).Scan(&dirty).Error; err != nil {
 				return fmt.Errorf("read model: queue scrape-source stats for pairs: %w", err)
 			}
 			if len(dirty) > 0 {
@@ -1014,7 +1014,7 @@ func RefreshWorkspaceScrapeSourceStatsForWorkspaceProxyIDs(tx *gorm.DB, workspac
 				  ON uss.scrape_site_id = pss.scrape_site_id
 				 AND uss.workspace_id = ?
 				WHERE pss.proxy_id = ANY(CAST(? AS bigint[]))
-			`, workspaceID, pg.Uint64ArrayLiteral(proxyIDs[start:end])).Scan(&siteIDs).Error; err != nil {
+			`, workspaceID, pg.UintArrayLiteral(proxyIDs[start:end])).Scan(&siteIDs).Error; err != nil {
 				return fmt.Errorf("read model: load user scrape-source ids for proxies: %w", err)
 			}
 			for _, siteID := range siteIDs {

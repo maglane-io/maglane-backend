@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -32,10 +33,6 @@ func StrictSecretValidationEnabled() bool {
 	return parsed
 }
 
-func runtimeEnvironmentIndicatesProduction() bool {
-	return RuntimeEnvironmentIndicatesProduction()
-}
-
 func RuntimeEnvironmentIndicatesProduction() bool {
 	for _, key := range []string{envAppEnvironment, envRuntimeEnvironment, envGoEnvironment} {
 		value := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
@@ -46,4 +43,17 @@ func RuntimeEnvironmentIndicatesProduction() bool {
 	}
 	value := strings.ToLower(strings.TrimSpace(envvar.GetRenamed(envMaglaneEnvironment)))
 	return value == "prod" || value == "production"
+}
+
+// IsPlaceholderSecret compares a configured value with the caller's known
+// placeholders, ignoring case and all characters outside ASCII letters and digits.
+func IsPlaceholderSecret(secret string, placeholders ...string) bool {
+	var normalized strings.Builder
+	normalized.Grow(len(secret))
+	for _, r := range strings.ToLower(strings.TrimSpace(secret)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			normalized.WriteRune(r)
+		}
+	}
+	return normalized.Len() > 0 && slices.Contains(placeholders, normalized.String())
 }

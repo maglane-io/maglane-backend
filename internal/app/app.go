@@ -52,10 +52,12 @@ func Run() error {
 		return errors.New("--migrate-only and --rebuild-read-models cannot be combined")
 	}
 	config.SetProductionMode(*productionFlag || config.RuntimeEnvironmentIndicatesProduction())
-	if *rebuildReadModelsFlag {
+	if *migrateOnlyFlag || *rebuildReadModelsFlag {
 		if err := security.RequireProxyEncryptionKeyConfigured(); err != nil {
 			return err
 		}
+	}
+	if *rebuildReadModelsFlag {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		if err := rebuildReadModels(ctx); err != nil {
@@ -65,9 +67,6 @@ func Run() error {
 		return nil
 	}
 	if *migrateOnlyFlag {
-		if err := security.RequireProxyEncryptionKeyConfigured(); err != nil {
-			return err
-		}
 		if _, err := database.SetupDB(func(cfg *database.Config) {
 			cfg.AutoMigrate = true
 		}); err != nil {
@@ -110,11 +109,8 @@ func Run() error {
 	running, setupErr := bootstrap.Setup(rootCtx, pace)
 	defer func() {
 		heartbeatCancel()
-		if err := proxyqueue.PublicProxyQueue.Close(); err != nil {
-			log.Warn("error closing proxy queue", "error", err)
-		}
-		if err := sitequeue.PublicScrapeSiteQueue.Close(); err != nil {
-			log.Warn("error closing scrape-site queue", "error", err)
+		if err := support.CloseRedisClient(); err != nil {
+			log.Warn("error closing shared Redis client", "error", err)
 		}
 	}()
 

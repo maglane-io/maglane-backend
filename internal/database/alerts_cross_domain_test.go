@@ -31,7 +31,7 @@ func setupAlertsTest(t *testing.T) (*gorm.DB, domain.Workspace, domain.AlertRule
 	db := setupRotatingProxyTestDB(t)
 	workspace := domain.Workspace{Name: "Production", CheckerGeneration: 1, CheckerHTTPKey: "current-http", CheckerHTTPSKey: "current-https"}
 	alertMust(t, db.Create(&workspace).Error)
-	ensureTestWorkspaceConfigIDs(t, db, &workspace)
+	testdb.EnsureWorkspaceConfigIDs(t, db, &workspace)
 	destination, err := alerts.SaveAlertDestination(context.Background(), workspace.ID, 0, dto.AlertDestinationWrite{Name: "Operations", Kind: "email", Enabled: true, Target: alertString("ops@example.com")})
 	alertMust(t, err)
 	rule, err := alerts.SaveAlertRule(context.Background(), workspace.ID, 0, dto.AlertRuleWrite{Name: "Check failures", Metric: domain.AlertMetricSuccessRate, Threshold: alertFloat(80), Enabled: true, DestinationIDs: []uint64{destination.ID}})
@@ -77,7 +77,7 @@ func TestAlertsRotatorAvailabilityUsesCurrentWorkspaceTCPEvidence(t *testing.T) 
 	alertMust(t, db.Create(&rotator).Error)
 	rule, err := alerts.SaveAlertRule(context.Background(), workspace.ID, 0, dto.AlertRuleWrite{Name: "Empty pool", RotatorID: &rotator.ID, Metric: domain.AlertMetricUsableRoutes, Threshold: alertFloat(1), Enabled: true, DestinationIDs: workspaceRule.DestinationIDs})
 	alertMust(t, err)
-	alertMust(t, db.Create(&domain.ProxyLatestStatistic{WorkspaceID: workspace.ID, ConfigID: ensureTestConfigID(t, db, workspace.ID, "obsolete"), ConfigKey: "obsolete", ProxyID: proxy.ID, ProtocolID: 1, Alive: true, TransportProtocol: "tcp", CheckedAt: now}).Error)
+	alertMust(t, db.Create(&domain.ProxyLatestStatistic{WorkspaceID: workspace.ID, ConfigID: testdb.EnsureConfigID(t, db, workspace.ID, "obsolete"), ConfigKey: "obsolete", ProxyID: proxy.ID, ProtocolID: 1, Alive: true, TransportProtocol: "tcp", CheckedAt: now}).Error)
 	alertMust(t, db.Create(&domain.ProxyLatestStatistic{WorkspaceID: workspace.ID, ConfigID: workspace.CheckerHTTPSConfigID, ConfigKey: "current-https", ProxyID: proxy.ID, ProtocolID: 2, Alive: true, TransportProtocol: "tcp", CheckedAt: now}).Error)
 	alertMust(t, alerts.EvaluateAlerts(context.Background(), now))
 	var stored domain.AlertRule

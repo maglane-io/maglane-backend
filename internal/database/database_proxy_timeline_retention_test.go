@@ -6,8 +6,7 @@ import (
 	"time"
 
 	"maglane/internal/domain"
-
-	"gorm.io/gorm"
+	testdb "maglane/internal/testkit/db"
 )
 
 func TestDeleteOldProxySnapshots_DeletesOnlyRowsOlderThanCutoff(t *testing.T) {
@@ -23,7 +22,7 @@ func TestDeleteOldProxySnapshots_DeletesOnlyRowsOlderThanCutoff(t *testing.T) {
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	createTestWorkspaceForUser(t, db, user)
+	testdb.CreateWorkspaceForUser(t, db, user)
 
 	now := time.Now().UTC()
 	oldSnapshot := domain.ProxySnapshot{
@@ -53,8 +52,8 @@ func TestDeleteOldProxySnapshots_DeletesOnlyRowsOlderThanCutoff(t *testing.T) {
 		t.Fatalf("deleted snapshots = %d, want 1", deleted)
 	}
 
-	assertProxySnapshotExists(t, db, oldSnapshot.ID, false)
-	assertProxySnapshotExists(t, db, recentSnapshot.ID, true)
+	assertRetentionRow(t, db, &domain.ProxySnapshot{}, oldSnapshot.ID, false)
+	assertRetentionRow(t, db, &domain.ProxySnapshot{}, recentSnapshot.ID, true)
 }
 
 func TestDeleteOldProxyHistory_DeletesOnlyRowsOlderThanCutoff(t *testing.T) {
@@ -70,7 +69,7 @@ func TestDeleteOldProxyHistory_DeletesOnlyRowsOlderThanCutoff(t *testing.T) {
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	createTestWorkspaceForUser(t, db, user)
+	testdb.CreateWorkspaceForUser(t, db, user)
 
 	now := time.Now().UTC()
 	oldHistory := domain.ProxyHistory{
@@ -98,38 +97,6 @@ func TestDeleteOldProxyHistory_DeletesOnlyRowsOlderThanCutoff(t *testing.T) {
 		t.Fatalf("deleted histories = %d, want 1", deleted)
 	}
 
-	assertProxyHistoryExists(t, db, oldHistory.ID, false)
-	assertProxyHistoryExists(t, db, recentHistory.ID, true)
-}
-
-func assertProxySnapshotExists(t *testing.T, db *gorm.DB, id uint, want bool) {
-	t.Helper()
-
-	var count int64
-	if err := db.Model(&domain.ProxySnapshot{}).Where("id = ?", id).Count(&count).Error; err != nil {
-		t.Fatalf("count snapshot %d: %v", id, err)
-	}
-
-	if want && count == 0 {
-		t.Fatalf("snapshot %d was unexpectedly deleted", id)
-	}
-	if !want && count != 0 {
-		t.Fatalf("snapshot %d still exists", id)
-	}
-}
-
-func assertProxyHistoryExists(t *testing.T, db *gorm.DB, id uint, want bool) {
-	t.Helper()
-
-	var count int64
-	if err := db.Model(&domain.ProxyHistory{}).Where("id = ?", id).Count(&count).Error; err != nil {
-		t.Fatalf("count history %d: %v", id, err)
-	}
-
-	if want && count == 0 {
-		t.Fatalf("history %d was unexpectedly deleted", id)
-	}
-	if !want && count != 0 {
-		t.Fatalf("history %d still exists", id)
-	}
+	assertRetentionRow(t, db, &domain.ProxyHistory{}, oldHistory.ID, false)
+	assertRetentionRow(t, db, &domain.ProxyHistory{}, recentHistory.ID, true)
 }

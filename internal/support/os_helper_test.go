@@ -28,13 +28,3 @@ func TestGetEnvBool(t *testing.T) {
 		t.Fatalf("GetEnvBool returned %t, want true fallback", got)
 	}
 }
-
-func TestHashStringDeterministic(t *testing.T) {
-	if got1, got2 := HashString("input"), HashString("input"); got1 != got2 {
-		t.Fatal("HashString returned different values for the same input")
-	}
-
-	if HashString("input") == HashString("different") {
-		t.Fatal("HashString returned same value for different inputs")
-	}
-}

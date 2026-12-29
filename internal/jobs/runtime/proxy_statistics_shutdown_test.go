@@ -93,32 +93,7 @@ func TestStatisticsCancellationDuringAckLeavesReplayableEvents(t *testing.T) {
 
 			// Replay both the committed page and any uncommitted tail with the
 			// same consumer. Each event must count exactly once after recovery.
-			replayCtx, stopReplay := context.WithCancel(context.Background())
-			replayed := startRecoveryWorker(t, replayCtx, stopReplay)
-			deadline := time.NewTimer(5 * time.Second)
-			defer deadline.Stop()
-			ticker := time.NewTicker(10 * time.Millisecond)
-			defer ticker.Stop()
-			for {
-				pending, err = client.XPending(context.Background(), cfg.streamKey, cfg.groupName).Result()
-				if err != nil {
-					t.Fatal(err)
-				}
-				if pending.Count == 0 {
-					break
-				}
-				select {
-				case <-deadline.C:
-					t.Fatal("pending events did not recover after restart")
-				case <-ticker.C:
-				}
-			}
-			stopReplay()
-			select {
-			case <-replayed:
-			case <-time.After(5 * time.Second):
-				t.Fatal("recovered worker did not stop")
-			}
+			recoverSharedStatistics(t, client, cfg)
 			if err := db.Model(&domain.ProxyStatistic{}).Count(&rows).Error; err != nil || rows != int64(count) {
 				t.Fatalf("replay duplicated or lost history: rows=%d error=%v", rows, err)
 			}

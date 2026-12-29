@@ -162,15 +162,15 @@ func TestBuildIPSearchNetwork(t *testing.T) {
 	}
 }
 
-func TestIsLikelyProxyIPSearchRecognizesBothAddressFamilies(t *testing.T) {
+func TestBuildIPSearchNetworkRecognizesBothAddressFamilies(t *testing.T) {
 	for _, search := range []string{"192.0.2", "2001:db8::1", "2001:db8::/32", "[2001:db8::1]:8080"} {
-		if !isLikelyProxyIPSearch(search) {
-			t.Errorf("isLikelyProxyIPSearch(%q) = false, want true", search)
+		if _, _, _, ok := buildIPSearchNetwork(search); !ok {
+			t.Errorf("buildIPSearchNetwork(%q) ok = false, want true", search)
 		}
 	}
 	for _, search := range []string{"", "alive", "3128", "2001:db8"} {
-		if isLikelyProxyIPSearch(search) {
-			t.Errorf("isLikelyProxyIPSearch(%q) = true, want false", search)
+		if _, _, _, ok := buildIPSearchNetwork(search); ok {
+			t.Errorf("buildIPSearchNetwork(%q) ok = true, want false", search)
 		}
 	}
 }

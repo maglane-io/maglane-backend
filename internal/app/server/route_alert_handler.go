@@ -1,15 +1,17 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
 
-	"gorm.io/gorm"
 	"maglane/internal/alerts"
 	"maglane/internal/api/dto"
 	"maglane/internal/auth"
 	"maglane/internal/domain"
+
+	"gorm.io/gorm"
 )
 
 func registerAlertRoutes(mux *http.ServeMux) {
@@ -17,14 +19,14 @@ func registerAlertRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /alerts/rotators", auth.RequireAuth(withWorkspaceViewer(http.HandlerFunc(getAlertRotators))))
 	mux.Handle("POST /alerts/rules", auth.RequireAuth(withWorkspaceOperator(http.HandlerFunc(saveAlertRule))))
 	mux.Handle("PUT /alerts/rules/{id}", auth.RequireAuth(withWorkspaceOperator(http.HandlerFunc(saveAlertRule))))
-	mux.Handle("DELETE /alerts/rules/{id}", auth.RequireAuth(withWorkspaceOperator(http.HandlerFunc(deleteAlertRule))))
+	mux.Handle("DELETE /alerts/rules/{id}", auth.RequireAuth(withWorkspaceOperator(alertAction(alerts.DeleteAlertRule))))
 	admin := func(handler http.HandlerFunc) http.Handler {
 		return auth.RequireAuth(withWorkspaceRole(domain.WorkspaceRoleAdmin, handler))
 	}
 	mux.Handle("POST /alerts/destinations", admin(saveAlertDestination))
 	mux.Handle("PUT /alerts/destinations/{id}", admin(saveAlertDestination))
-	mux.Handle("DELETE /alerts/destinations/{id}", admin(deleteAlertDestination))
-	mux.Handle("POST /alerts/deliveries/{id}/retry", admin(retryAlertDelivery))
+	mux.Handle("DELETE /alerts/destinations/{id}", admin(alertAction(alerts.DeleteAlertDestination)))
+	mux.Handle("POST /alerts/deliveries/{id}/retry", admin(alertAction(alerts.RetryAlertDelivery)))
 }
 
 func getAlertRotators(w http.ResponseWriter, r *http.Request) {
@@ -101,23 +103,6 @@ func saveAlertRule(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, rule)
 }
 
-func deleteAlertRule(w http.ResponseWriter, r *http.Request) {
-	workspaceID, err := workspaceIDFromRequest(r)
-	if err != nil {
-		writeWorkspaceAccessError(w, err)
-		return
-	}
-	id, ok := alertResourceID(w, r)
-	if !ok {
-		return
-	}
-	if err := alerts.DeleteAlertRule(r.Context(), workspaceID, id); err != nil {
-		writeAlertError(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
 func saveAlertDestination(w http.ResponseWriter, r *http.Request) {
 	workspaceID, err := workspaceIDFromRequest(r)
 	if err != nil {
@@ -144,38 +129,23 @@ func saveAlertDestination(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, destination)
 }
 
-func deleteAlertDestination(w http.ResponseWriter, r *http.Request) {
-	workspaceID, err := workspaceIDFromRequest(r)
-	if err != nil {
-		writeWorkspaceAccessError(w, err)
-		return
+func alertAction(action func(context.Context, uint, uint64) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		workspaceID, err := workspaceIDFromRequest(r)
+		if err != nil {
+			writeWorkspaceAccessError(w, err)
+			return
+		}
+		id, ok := alertResourceID(w, r)
+		if !ok {
+			return
+		}
+		if err := action(r.Context(), workspaceID, id); err != nil {
+			writeAlertError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	}
-	id, ok := alertResourceID(w, r)
-	if !ok {
-		return
-	}
-	if err := alerts.DeleteAlertDestination(r.Context(), workspaceID, id); err != nil {
-		writeAlertError(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func retryAlertDelivery(w http.ResponseWriter, r *http.Request) {
-	workspaceID, err := workspaceIDFromRequest(r)
-	if err != nil {
-		writeWorkspaceAccessError(w, err)
-		return
-	}
-	id, ok := alertResourceID(w, r)
-	if !ok {
-		return
-	}
-	if err := alerts.RetryAlertDelivery(r.Context(), workspaceID, id); err != nil {
-		writeAlertError(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func writeAlertError(w http.ResponseWriter, err error) {

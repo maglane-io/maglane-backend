@@ -8,6 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
 	"maglane/internal/api/dto"
 	"maglane/internal/blacklist"
 	"maglane/internal/database"
@@ -15,13 +21,8 @@ import (
 	"maglane/internal/geolite"
 	proxyqueue "maglane/internal/jobs/queue/proxy"
 	"maglane/internal/support"
-	"net/http"
-	"strconv"
-	"strings"
-	"time"
 
 	"github.com/charmbracelet/log"
-
 	"gorm.io/gorm"
 )
 
@@ -98,10 +99,6 @@ func addProxies(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	writeJSON(w, http.StatusOK, response)
-}
-
-func ingestProxyUploadMultipart(w http.ResponseWriter, r *http.Request, workspaceID uint, maxBodyBytes int64) (int, support.ProxyParseStats, int, error) {
-	return ingestProxyUploadMultipartWithTags(w, r, workspaceID, nil, maxBodyBytes)
 }
 
 // ingestProxyUploadMultipartWithTags parses and commits bounded batches for the
@@ -274,49 +271,8 @@ func getProxyPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	search := strings.TrimSpace(r.URL.Query().Get("search"))
-
-	status := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
-	if status != "alive" && status != "dead" {
-		status = ""
-	}
-
-	filters := dto.ProxyListFilters{
-		States:           dto.NormalizeProxyStateFilters(r.URL.Query()["state"]),
-		Status:           status,
-		Protocols:        normalizeQueryList(r.URL.Query()["protocol"]),
-		MinHealthOverall: parseHealthPercentParam(r.URL.Query().Get("minHealthOverall")),
-		MinHealthHTTP:    parseHealthPercentParam(r.URL.Query().Get("minHealthHttp")),
-		MinHealthHTTPS:   parseHealthPercentParam(r.URL.Query().Get("minHealthHttps")),
-		MinHealthSOCKS4:  parseHealthPercentParam(r.URL.Query().Get("minHealthSocks4")),
-		MinHealthSOCKS5:  parseHealthPercentParam(r.URL.Query().Get("minHealthSocks5")),
-		Countries:        normalizeQueryList(r.URL.Query()["country"]),
-		Types:            normalizeQueryList(r.URL.Query()["type"]),
-		AnonymityLevels:  normalizeQueryList(r.URL.Query()["anonymity"]),
-		MaxTimeout:       parsePositiveIntParam(r.URL.Query().Get("maxTimeout")),
-		MaxRetries:       parsePositiveIntParam(r.URL.Query().Get("maxRetries")),
-		ReputationLabels: normalizeQueryList(r.URL.Query()["reputation"]),
-		TagIDs:           parseProxyTagFilterIDs(r.URL.Query()["tagId"]),
-	}
-
-	includeHealth := parseBoolQueryParam(r.URL.Query().Get("includeHealth"), true)
-	includeReputation := parseBoolQueryParam(r.URL.Query().Get("includeReputation"), true)
-	sortField := strings.TrimSpace(r.URL.Query().Get("sortField"))
-	sortOrder := strings.TrimSpace(r.URL.Query().Get("sortOrder"))
-
-	proxies, total := database.GetProxyInfoPageWithFiltersAndOptions(
-		workspaceID,
-		page,
-		pageSize,
-		search,
-		filters,
-		database.ProxyPageQueryOptions{
-			IncludeHealth:     includeHealth,
-			IncludeReputation: includeReputation,
-			SortField:         sortField,
-			SortOrder:         sortOrder,
-		},
-	)
+	search, filters, options := proxyPageParams(r.URL.Query())
+	proxies, total := database.GetProxyInfoPageWithFiltersAndOptions(workspaceID, page, pageSize, search, filters, options)
 
 	response := dto.ProxyPage{
 		Proxies: proxies,
@@ -324,6 +280,38 @@ func getProxyPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, response)
+}
+
+func proxyPageParams(query url.Values) (string, dto.ProxyListFilters, database.ProxyPageQueryOptions) {
+	status := strings.ToLower(strings.TrimSpace(query.Get("status")))
+	if status != "alive" && status != "dead" {
+		status = ""
+	}
+
+	filters := dto.ProxyListFilters{
+		States:           dto.NormalizeProxyStateFilters(query["state"]),
+		Status:           status,
+		Protocols:        normalizeQueryList(query["protocol"]),
+		MinHealthOverall: parseHealthPercentParam(query.Get("minHealthOverall")),
+		MinHealthHTTP:    parseHealthPercentParam(query.Get("minHealthHttp")),
+		MinHealthHTTPS:   parseHealthPercentParam(query.Get("minHealthHttps")),
+		MinHealthSOCKS4:  parseHealthPercentParam(query.Get("minHealthSocks4")),
+		MinHealthSOCKS5:  parseHealthPercentParam(query.Get("minHealthSocks5")),
+		Countries:        normalizeQueryList(query["country"]),
+		Types:            normalizeQueryList(query["type"]),
+		AnonymityLevels:  normalizeQueryList(query["anonymity"]),
+		MaxTimeout:       parsePositiveIntParam(query.Get("maxTimeout")),
+		MaxRetries:       parsePositiveIntParam(query.Get("maxRetries")),
+		ReputationLabels: normalizeQueryList(query["reputation"]),
+		TagIDs:           parseProxyTagFilterIDs(query["tagId"]),
+	}
+	options := database.ProxyPageQueryOptions{
+		IncludeHealth:     parseBoolQueryParam(query.Get("includeHealth"), true),
+		IncludeReputation: parseBoolQueryParam(query.Get("includeReputation"), true),
+		SortField:         strings.TrimSpace(query.Get("sortField")),
+		SortOrder:         strings.TrimSpace(query.Get("sortOrder")),
+	}
+	return strings.TrimSpace(query.Get("search")), filters, options
 }
 
 func getProxyFilters(w http.ResponseWriter, r *http.Request) {

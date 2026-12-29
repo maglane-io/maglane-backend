@@ -30,7 +30,7 @@ func TestRecentChecksEvidenceLookupsAreBoundedPostgres(t *testing.T) {
 		}
 		routes = n
 	}
-	a, _, _, _ := seedCheckerEvidenceTest(t, db)
+	a, _, _, _ := testdb.SeedCheckerEvidence(t, db)
 	snapshot, err := database.LoadCheckerWorkspace(context.Background(), a.ID)
 	if err != nil || snapshot == nil {
 		t.Fatal("load checker workspace", err)
@@ -87,20 +87,13 @@ func TestRecentChecksEvidenceLookupsAreBoundedPostgres(t *testing.T) {
 	if err := json.Unmarshal([]byte(encoded), &explain); err != nil {
 		t.Fatal(err)
 	}
-	var visit func(map[string]any)
-	visit = func(node map[string]any) {
+	testdb.VisitPlan(explain[0].Plan, func(node map[string]any) {
 		if node["Relation Name"] == "proxy_latest_statistics" {
 			if loops, _ := node["Actual Loops"].(float64); loops > 10 {
 				t.Fatalf("dashboard evidence loops=%v before limit", loops)
 			}
 		}
-		if plans, ok := node["Plans"].([]any); ok {
-			for _, child := range plans {
-				visit(child.(map[string]any))
-			}
-		}
-	}
-	visit(explain[0].Plan)
+	})
 	t.Logf("recent checks routes=%d endpoint=%s SQL_execution_ms=%.3f", routes, elapsed, explain[0].ExecutionTime)
 	if elapsed > 5*time.Second {
 		t.Fatal("recent dashboard scanned workspace", elapsed)

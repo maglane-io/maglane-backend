@@ -52,13 +52,3 @@ func (s *StringList) unmarshal(data []byte) error {
 	*s = parsed
 	return nil
 }
-
-// Clone returns a copy of the underlying slice to avoid sharing memory.
-func (s StringList) Clone() []string {
-	if len(s) == 0 {
-		return nil
-	}
-	out := make([]string, len(s))
-	copy(out, s)
-	return out
-}

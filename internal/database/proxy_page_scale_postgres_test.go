@@ -1,7 +1,6 @@
 package database
 
 import (
-	"encoding/json"
 	"fmt"
 	"reflect"
 	"sort"
@@ -11,9 +10,9 @@ import (
 	"maglane/internal/api/dto"
 	"maglane/internal/platform/pg"
 	"maglane/internal/platform/schema"
+	testdb "maglane/internal/testkit/db"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 func TestProxyPageAndCountUseWorkspaceIndexesPostgres(t *testing.T) {
@@ -45,7 +44,7 @@ FROM generate_series(1,8) w CROSS JOIN generate_series(1,%d) n`, routes),
 			t.Fatal(err)
 		}
 	}
-	queryLog := &proxyPageReadLogger{Interface: logger.Default}
+	queryLog := &testdb.QueryRecorder{Interface: db.Logger}
 	pg.DB = db.Session(&gorm.Session{Logger: queryLog})
 	var got []int
 	for page := 1; page <= 2; page++ {
@@ -75,7 +74,7 @@ FROM generate_series(1,8) w CROSS JOIN generate_series(1,%d) n`, routes),
 		t.Fatalf("default pagination changed ordering or repeats ties: got=%v want=%v", got, want[:80])
 	}
 	var pageQuery, countQuery string
-	for _, query := range queryLog.queries {
+	for _, query := range queryLog.Queries {
 		if pageQuery == "" && strings.Contains(query, "ufi.proxy_id AS id") {
 			pageQuery = query
 		}
@@ -84,11 +83,11 @@ FROM generate_series(1,8) w CROSS JOIN generate_series(1,%d) n`, routes),
 		}
 	}
 	if pageQuery == "" || countQuery == "" {
-		t.Fatal("did not capture production page/count queries", queryLog.queries)
+		t.Fatal("did not capture production page/count queries", queryLog.Queries)
 	}
-	pagePlan := explainProxyRead(t, db, "page-plan.json", pageQuery)
+	pagePlan := testdb.ExplainProxyRead(t, db, "page-plan.json", pageQuery)
 	pageIndex, filterRows := false, float64(0)
-	visitProxyReadPlan(pagePlan, func(node map[string]any) {
+	testdb.VisitPlan(pagePlan, func(node map[string]any) {
 		if node["Index Name"] == "idx_workspace_proxy_filter_page" {
 			pageIndex = true
 		}
@@ -102,9 +101,9 @@ FROM generate_series(1,8) w CROSS JOIN generate_series(1,%d) n`, routes),
 	if !pageIndex || filterRows > 40 {
 		t.Fatalf("page index=%v rows visited=%.0f want<=40", pageIndex, filterRows)
 	}
-	countPlan := explainProxyRead(t, db, "count-plan.json", countQuery)
+	countPlan := testdb.ExplainProxyRead(t, db, "count-plan.json", countQuery)
 	var ownershipRows float64
-	visitProxyReadPlan(countPlan, func(node map[string]any) {
+	testdb.VisitPlan(countPlan, func(node map[string]any) {
 		if node["Relation Name"] == "proxies" {
 			t.Fatal("exact count read the shared proxy inventory", countPlan)
 		}
@@ -139,7 +138,7 @@ FROM generate_series(1,8) w CROSS JOIN generate_series(1,%d) n`, routes),
 	wantCountries := loadReference("ufi.country")
 	wantTypes := loadReference("ufi.estimated_type")
 	wantAnonymity := loadReference("ufi.anonymity_level")
-	queryLog.queries = nil
+	queryLog.Queries = nil
 	options, err := GetProxyFilterOptions(1)
 	if err != nil || !reflect.DeepEqual(options.Countries, wantCountries) || !reflect.DeepEqual(options.Types, wantTypes) || !reflect.DeepEqual(options.AnonymityLevels, wantAnonymity) {
 		t.Fatalf("production options=%+v differ from native-collation DISTINCT countries=%v types=%v anonymity=%v error=%v", options, wantCountries, wantTypes, wantAnonymity, err)
@@ -152,12 +151,12 @@ FROM generate_series(1,8) w CROSS JOIN generate_series(1,%d) n`, routes),
 		t.Fatal("filter options lost raw mixed-case values or leaked another owner's values", options)
 	}
 	t.Logf("native-collation DISTINCT countries=%v; production countries=%v; both raw case variants retained; other-owner excluded", wantCountries, options.Countries)
-	if len(queryLog.queries) == 0 || !strings.HasPrefix(queryLog.queries[0], "WITH RECURSIVE") {
-		t.Fatal("did not capture production option seeks", queryLog.queries)
+	if len(queryLog.Queries) == 0 || !strings.HasPrefix(queryLog.Queries[0], "WITH RECURSIVE") {
+		t.Fatal("did not capture production option seeks", queryLog.Queries)
 	}
-	optionPlan := explainProxyRead(t, db, "filter-production-plan.json", queryLog.queries[0])
+	optionPlan := testdb.ExplainProxyRead(t, db, "filter-production-plan.json", queryLog.Queries[0])
 	optionRows := float64(0)
-	visitProxyReadPlan(optionPlan, func(node map[string]any) {
+	testdb.VisitPlan(optionPlan, func(node map[string]any) {
 		if node["Relation Name"] == "user_proxy_filter_indexes" {
 			if node["Node Type"] == "Seq Scan" {
 				t.Fatal("production filter read scanned the heap", optionPlan)
@@ -210,29 +209,5 @@ func TestProxyListPerformanceSchemaPreservesValidNamedIndexesPostgres(t *testing
 	var definition string
 	if err := db.Raw(`SELECT pg_get_indexdef('idx_workspace_proxy_filter_page'::regclass)`).Scan(&definition).Error; err != nil || !strings.HasSuffix(definition, "USING btree (port)") {
 		t.Fatalf("startup replaced a different valid named customer index: %s error=%v", definition, err)
-	}
-}
-
-func explainProxyRead(t *testing.T, db *gorm.DB, name, query string) map[string]any {
-	t.Helper()
-	var encoded string
-	if err := db.Raw("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query).Row().Scan(&encoded); err != nil {
-		t.Fatal(err)
-	}
-	writeProxyReadEvidence(t, name, []byte(encoded))
-	var documents []map[string]any
-	if err := json.Unmarshal([]byte(encoded), &documents); err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("%s execution_ms=%v", name, documents[0]["Execution Time"])
-	return documents[0]["Plan"].(map[string]any)
-}
-
-func visitProxyReadPlan(node map[string]any, visit func(map[string]any)) {
-	visit(node)
-	if children, ok := node["Plans"].([]any); ok {
-		for _, child := range children {
-			visitProxyReadPlan(child.(map[string]any), visit)
-		}
 	}
 }

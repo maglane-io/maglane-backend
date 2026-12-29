@@ -20,7 +20,7 @@ import (
 type acceptAllProber struct{}
 
 func (acceptAllProber) Probe(_ context.Context, _ ProbeRequest) ProbeResult {
-	return ProbeResult{Accepted: true, ProxyCount: 10, UniqueIPs: 10}
+	return ProbeResult{Accepted: true, UniqueIPs: 10}
 }
 
 type noopExpander struct{}

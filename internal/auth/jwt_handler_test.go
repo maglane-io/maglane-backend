@@ -232,7 +232,10 @@ func TestValidateJWTFailsClosedWhenRevocationStoreUnavailableWhenDisabled(t *tes
 func TestRequireJWTSecretConfigured_StrictModeRejectsPlaceholderByDefaultInProduction(t *testing.T) {
 	resetJWTSigningKeyStateForTests()
 	setProductionModeForJWTTests(t, true)
-	unsetEnvForJWTTests(t, envStrictSecretValidation)
+	t.Setenv(envStrictSecretValidation, "")
+	if err := os.Unsetenv(envStrictSecretValidation); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv(jwtSecretEnv, "ChangeMeToo")
 
 	if err := RequireJWTSecretConfigured(); err == nil {
@@ -304,21 +307,4 @@ func setProductionModeForJWTTests(t *testing.T, production bool) {
 	t.Cleanup(func() {
 		config.SetProductionMode(prev)
 	})
-}
-
-func unsetEnvForJWTTests(t *testing.T, key string) {
-	t.Helper()
-
-	prev, had := os.LookupEnv(key)
-	if had {
-		t.Cleanup(func() {
-			_ = os.Setenv(key, prev)
-		})
-	} else {
-		t.Cleanup(func() {
-			_ = os.Unsetenv(key)
-		})
-	}
-
-	_ = os.Unsetenv(key)
 }

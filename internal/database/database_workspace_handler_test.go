@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"maglane/internal/domain"
+	testdb "maglane/internal/testkit/db"
 	workspaces "maglane/internal/workspace"
 
 	"gorm.io/gorm"
@@ -23,7 +24,7 @@ func TestManagedProxyCapacityStoresOverflowAndBlocksActivation(t *testing.T) {
 	if err := db.Create(&owner).Error; err != nil {
 		t.Fatalf("create owner: %v", err)
 	}
-	workspace := createTestWorkspaceForUser(t, db, owner)
+	workspace := testdb.CreateWorkspaceForUser(t, db, owner)
 	if err := db.Model(&domain.WorkspaceSubscription{}).
 		Where("workspace_id = ?", workspace.ID).
 		Updates(map[string]any{
@@ -135,8 +136,8 @@ func TestCapacityCleanupRefreshesSharedRouteQueueOwnership(t *testing.T) {
 	if err := db.Create(&secondOwner).Error; err != nil {
 		t.Fatalf("create second owner: %v", err)
 	}
-	firstWorkspace := createTestWorkspaceForUser(t, db, firstOwner)
-	secondWorkspace := createTestWorkspaceForUser(t, db, secondOwner)
+	firstWorkspace := testdb.CreateWorkspaceForUser(t, db, firstOwner)
+	secondWorkspace := testdb.CreateWorkspaceForUser(t, db, secondOwner)
 
 	proxy := domain.Proxy{IP: "198.51.100.99", Port: 8099, Country: "N/A", EstimatedType: "N/A"}
 	inserted, err := InsertAndGetProxiesWithWorkspace([]domain.Proxy{proxy}, firstWorkspace.ID, secondWorkspace.ID)
@@ -180,7 +181,7 @@ func TestWorkspaceUsageMetersRetriesAndPreservesPeakCapacity(t *testing.T) {
 	if err := db.Create(&owner).Error; err != nil {
 		t.Fatalf("create owner: %v", err)
 	}
-	workspace := createTestWorkspaceForUser(t, db, owner)
+	workspace := testdb.CreateWorkspaceForUser(t, db, owner)
 	proxy := domain.Proxy{IP: "192.0.2.88", Port: 8088, Country: "N/A", EstimatedType: "N/A"}
 	inserted, err := InsertAndGetProxiesWithWorkspace([]domain.Proxy{proxy}, workspace.ID)
 	if err != nil || len(inserted) != 1 {
@@ -245,7 +246,7 @@ func TestDeleteUserAccountRequiresSharedWorkspaceOwnershipTransfer(t *testing.T)
 	if err := db.Create(&successor).Error; err != nil {
 		t.Fatalf("create successor: %v", err)
 	}
-	workspace := createTestWorkspaceForUser(t, db, owner)
+	workspace := testdb.CreateWorkspaceForUser(t, db, owner)
 	if _, err := workspaces.AddWorkspaceMember(workspace.ID, successor.Email, domain.WorkspaceRoleOperator, false); err != nil {
 		t.Fatalf("add successor: %v", err)
 	}
@@ -301,7 +302,7 @@ func TestDeleteUserAccountRemovesSolitaryPersonalWorkspaceWithoutDeletingRoute(t
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	workspace := createTestWorkspaceForUser(t, db, user)
+	workspace := testdb.CreateWorkspaceForUser(t, db, user)
 	proxy := domain.Proxy{IP: "203.0.113.77", Port: 8077, Country: "N/A", EstimatedType: "N/A"}
 	inserted, err := InsertAndGetProxiesWithWorkspace([]domain.Proxy{proxy}, workspace.ID)
 	if err != nil || len(inserted) != 1 {

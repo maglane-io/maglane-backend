@@ -66,7 +66,7 @@ func TestStrictPublicRobotsAndBrowserEgress_BlockPrivateEvenWithOverride(t *test
 	}))
 	defer srv.Close()
 
-	if _, err := CheckRobotsAllowanceStrictPublic(srv.URL+"/proxies.txt", 2*time.Second); err == nil {
+	if _, err := CheckRobotsAllowanceStrictPublicContext(context.Background(), srv.URL+"/proxies.txt", 2*time.Second); err == nil {
 		t.Fatal("CheckRobotsAllowanceStrictPublic unexpectedly allowed loopback target with override enabled")
 	}
 
@@ -110,7 +110,7 @@ func TestRobotsGuard_PolicyKeyedCacheRedirectBlacklistAndBodyLimit(t *testing.T)
 	if err != nil || !res.Allowed {
 		t.Fatalf("relaxed robots check failed: res=%+v err=%v", res, err)
 	}
-	if _, err := CheckRobotsAllowanceStrictPublic(okSrv.URL+"/proxies.txt", 2*time.Second); err == nil {
+	if _, err := CheckRobotsAllowanceStrictPublicContext(context.Background(), okSrv.URL+"/proxies.txt", 2*time.Second); err == nil {
 		t.Fatal("strict robots check unexpectedly passed after relaxed cache warm")
 	}
 	parsedOK, _ := url.Parse(okSrv.URL)

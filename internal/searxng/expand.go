@@ -638,9 +638,6 @@ func (e *RepoExpander) expandGitLab(ctx context.Context, target ExpandTarget) (E
 		if err != nil {
 			return ExpandResult{Transient: true}, err
 		}
-		if status == http.StatusNotFound || status == http.StatusForbidden || status == http.StatusUnauthorized {
-			return ExpandResult{}, nil
-		}
 		if status == http.StatusTooManyRequests || status >= 500 {
 			return ExpandResult{Transient: true}, fmt.Errorf("gitlab project API HTTP %d", status)
 		}
@@ -667,9 +664,6 @@ func (e *RepoExpander) expandGitLab(ctx context.Context, target ExpandTarget) (E
 	body, status, _, err := e.doGET(ctx, treeEndpoint, false, "", maxExpandAPIBytes)
 	if err != nil {
 		return ExpandResult{Transient: true}, err
-	}
-	if status == http.StatusNotFound || status == http.StatusForbidden || status == http.StatusUnauthorized {
-		return ExpandResult{}, nil
 	}
 	if status == http.StatusTooManyRequests || status >= 500 {
 		return ExpandResult{Transient: true}, fmt.Errorf("gitlab tree API HTTP %d", status)
@@ -951,19 +945,7 @@ func isSkippedRepoDir(dir string) bool {
 
 func isPromisingProxyDir(dir string) bool {
 	lower := strings.ToLower(strings.TrimSpace(dir))
-	if isSkippedRepoDir(lower) {
-		return false
-	}
-	switch lower {
-	case "proxies", "proxy", "proxy-list", "proxylist", "proxy_list",
-		"free-proxy-list", "lists", "list", "output", "out", "data",
-		"files", "checked", "live", "alive", "working", "fresh", "free",
-		"valid", "verified", "protocols", "protocol", "http", "https",
-		"socks", "socks4", "socks5", "all", "mix", "mixed", "anon", "anonymous":
-		return true
-	default:
-		return hasProxyKeyword(lower)
-	}
+	return lower == "out" || lower == "files" || hasProxyKeyword(lower)
 }
 
 func isSkippedRepoFilename(lowerBase string) bool {
@@ -997,9 +979,6 @@ func isSkippedRepoFilename(lowerBase string) bool {
 }
 
 func hasProxyKeyword(value string) bool {
-	if value == "" {
-		return false
-	}
 	for _, token := range splitIdentifierTokens(value) {
 		switch token {
 		case "proxy", "proxies", "proxylist", "http", "https", "socks", "socks4", "socks5",

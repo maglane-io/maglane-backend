@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 	"maglane/internal/api/dto"
 	"maglane/internal/checkerconfig"
 	"maglane/internal/domain"
@@ -18,6 +16,9 @@ import (
 	"maglane/internal/platform/schema"
 	"maglane/internal/readmodel"
 	testdb "maglane/internal/testkit/db"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 func seedCheckerTag(t *testing.T, db *gorm.DB, workspaceID uint, name string) domain.ProxyTag {
@@ -113,6 +114,16 @@ func TestCheckerTagProjectionWritesOnlyChangedRoutesPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	assertCheckerClean := func(message string) {
+		t.Helper()
+		var workspace domain.Workspace
+		if err := db.Select("checker_dirty").First(&workspace, a.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if workspace.CheckerDirty {
+			t.Fatal(message)
+		}
+	}
 	assertUpdates := func(want int64) {
 		t.Helper()
 		var got int64
@@ -134,9 +145,7 @@ func TestCheckerTagProjectionWritesOnlyChangedRoutesPostgres(t *testing.T) {
 	if err := AddProxyTagsToProxies(a.ID, []uint64{proxy.ID}, []uint64{classTag.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if CurrentCheckerHealthVersion(a.ID).Dirty {
-		t.Fatal("classification tag invalidated checker")
-	}
+	assertCheckerClean("classification tag invalidated checker")
 	if _, err := LoadCheckerWorkspace(context.Background(), a.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -155,9 +164,7 @@ func TestCheckerTagProjectionWritesOnlyChangedRoutesPostgres(t *testing.T) {
 	if _, err := ReplaceProxyTags(a.ID, proxy.ID, []uint64{ruleTag.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if CurrentCheckerHealthVersion(a.ID).Dirty {
-		t.Fatal("unchanged checker membership invalidated")
-	}
+	assertCheckerClean("unchanged checker membership invalidated")
 	if _, err := LoadCheckerWorkspace(context.Background(), a.ID); err != nil {
 		t.Fatal(err)
 	}

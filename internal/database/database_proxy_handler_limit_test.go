@@ -8,6 +8,7 @@ import (
 
 	"maglane/internal/config"
 	"maglane/internal/domain"
+	testdb "maglane/internal/testkit/db"
 )
 
 func TestNormalizeWorkspaceIDs(t *testing.T) {
@@ -33,7 +34,7 @@ func TestCleanupProxyLimitViolationsWithConfig_PausesNewestOverflow(t *testing.T
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	createTestWorkspaceForUser(t, db, user)
+	testdb.CreateWorkspaceForUser(t, db, user)
 
 	base := time.Now().Add(-10 * time.Minute)
 	proxyIDs := make([]uint64, 0, 5)
@@ -112,7 +113,7 @@ func TestCleanupProxyLimitViolationsWithConfig_ExcludesAdmins(t *testing.T) {
 	if err := db.Create(&admin).Error; err != nil {
 		t.Fatalf("create admin: %v", err)
 	}
-	createTestWorkspaceForUser(t, db, admin)
+	testdb.CreateWorkspaceForUser(t, db, admin)
 
 	for i := 0; i < 4; i++ {
 		proxy := domain.Proxy{

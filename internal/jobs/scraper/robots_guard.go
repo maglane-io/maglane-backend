@@ -15,8 +15,7 @@ import (
 )
 
 type robotsCacheEntry struct {
-	data    *robotstxt.RobotsData
-	fetched time.Time
+	data *robotstxt.RobotsData
 }
 
 const (
@@ -37,10 +36,6 @@ func CheckRobotsAllowance(targetURL string, timeout time.Duration) (RobotsCheckR
 
 func CheckRobotsAllowanceContext(ctx context.Context, targetURL string, timeout time.Duration) (RobotsCheckResult, error) {
 	return checkRobotsAllowance(ctx, targetURL, timeout, false)
-}
-
-func CheckRobotsAllowanceStrictPublic(targetURL string, timeout time.Duration) (RobotsCheckResult, error) {
-	return checkRobotsAllowance(context.Background(), targetURL, timeout, true)
 }
 
 func CheckRobotsAllowanceStrictPublicContext(ctx context.Context, targetURL string, timeout time.Duration) (RobotsCheckResult, error) {
@@ -119,9 +114,7 @@ func loadRobotsEntry(ctx context.Context, parsed *url.URL, timeout time.Duration
 		return entry, err
 	}
 
-	entry.fetched = time.Now()
-
-	robotsCache.Set(key, entry, entry.fetched.Add(robotsCacheTTL))
+	robotsCache.Set(key, entry, time.Now().Add(robotsCacheTTL))
 
 	return entry, nil
 }

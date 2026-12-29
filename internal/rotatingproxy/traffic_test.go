@@ -31,10 +31,10 @@ type trafficFixture struct {
 
 func newTrafficFixture(t *testing.T) *trafficFixture {
 	t.Helper()
-	get, connect, dial, managed := getNextRotatingProxyFunc, connectThroughUpstreamFunc, dialUpstreamFunc, recordManagedTrafficFunc
+	get, connect, managed := getNextRotatingProxyFunc, connectThroughUpstreamFunc, recordManagedTrafficFunc
 	timeout, limit := upstreamTimeout, maxRequestBodyBytes
 	t.Cleanup(func() {
-		getNextRotatingProxyFunc, connectThroughUpstreamFunc, dialUpstreamFunc, recordManagedTrafficFunc = get, connect, dial, managed
+		getNextRotatingProxyFunc, connectThroughUpstreamFunc, recordManagedTrafficFunc = get, connect, managed
 		upstreamTimeout, maxRequestBodyBytes = timeout, limit
 	})
 	recordManagedTrafficFunc = func(uint, uint64, uint64) {}
@@ -245,11 +245,15 @@ func TestTunnelsRecordOneOutcome(t *testing.T) {
 		},
 		"socks5": func(f *trafficFixture, connections *rotatorConnections, server, client net.Conn) error {
 			go (&socksProxyHandler{rotator: f.rotator, connections: connections, traffic: f.recorder}).handleSocks5(server)
-			if _, err := client.Write([]byte{5, 1, 0}); err != nil {
+			if _, err := client.Write([]byte{5, 2, 2, 0}); err != nil {
 				return err
 			}
-			if _, err := io.ReadFull(client, make([]byte, 2)); err != nil {
+			var reply [2]byte
+			if _, err := io.ReadFull(client, reply[:]); err != nil {
 				return err
+			}
+			if reply != [2]byte{5, 0} {
+				return errors.New("expected SOCKS5 to prefer no authentication")
 			}
 			_, err := client.Write(append(append([]byte{5, 1, 0, 3, 11}, "example.com"...), 1, 187))
 			return err

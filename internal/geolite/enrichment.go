@@ -43,11 +43,6 @@ const (
 	geoLiteCountryFilename = "GeoLite2-Country.mmdb"
 )
 
-const (
-	GeoLiteASNFileName     = geoLiteASNFilename
-	GeoLiteCountryFileName = geoLiteCountryFilename
-)
-
 var (
 	countryDB *geoip2.Reader
 	asnDB     *geoip2.Reader
@@ -166,7 +161,7 @@ func getCachedDNS(ip string) []string {
 		return names
 	}
 
-	result, err, _ := dnsLookupGroup.Do(ip, func() (interface{}, error) {
+	result, _, _ := dnsLookupGroup.Do(ip, func() (interface{}, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), dnsLookupTimeout)
 		defer cancel()
 
@@ -176,10 +171,6 @@ func getCachedDNS(ip string) []string {
 		}
 		return names, nil
 	})
-
-	if err != nil {
-		result = []string{}
-	}
 
 	names := result.([]string)
 	dnsCache.Set(ip, names, time.Now().Add(dnsCacheTTL))
@@ -422,11 +413,6 @@ func persistProxyMetadata(proxies []domain.Proxy) error {
 	return nil
 }
 
-func GetCountryCode(ipAddress string) string {
-	country, _, _ := localLocation(ipAddress)
-	return country
-}
-
 func localLocation(ipAddress string) (string, string, string) {
 	ip := net.ParseIP(ipAddress)
 	if ip == nil || !config.GetConfig().Plugins.GeoLite.Enabled {
@@ -455,12 +441,4 @@ func localLocation(ipAddress string) (string, string, string) {
 		name, code = record.Country.Names["en"], record.Country.IsoCode
 	}
 	return cmp.Or(name, strings.ToUpper(code), "N/A"), city, region
-}
-
-func DetermineProxyType(ipAddress string) string {
-	proxyType, _, needsDNS := determineProxyTypeByASN(ipAddress)
-	if !needsDNS {
-		return proxyType
-	}
-	return refineProxyTypeWithDNS(proxyType, getCachedDNS(ipAddress))
 }

@@ -3,10 +3,7 @@ package database
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
-
-	"gorm.io/gorm"
 
 	"maglane/internal/platform/pg"
 )
@@ -30,7 +27,7 @@ func DeleteOldProxyStatistics(ctx context.Context, olderThan time.Time, limit in
 	}
 
 	var query string
-	if retentionSupportsSkipLocked(db) {
+	if pg.IsPostgresDialect(db) {
 		query = `
 DELETE FROM proxy_statistics
 WHERE (created_at, id) IN (
@@ -97,7 +94,7 @@ func PruneProxyStatisticResponseBodies(ctx context.Context, olderThan time.Time,
 	}
 
 	var query string
-	if retentionSupportsSkipLocked(db) {
+	if pg.IsPostgresDialect(db) {
 		query = `
 UPDATE proxy_statistics
 SET response_body_id = NULL
@@ -157,7 +154,7 @@ func DeleteExpiredProxyResponseBodies(ctx context.Context, olderThan time.Time, 
 		db = db.WithContext(ctx)
 	}
 	skipLocked := ""
-	if retentionSupportsSkipLocked(db) {
+	if pg.IsPostgresDialect(db) {
 		skipLocked = "FOR UPDATE SKIP LOCKED"
 	}
 	query := fmt.Sprintf(`
@@ -178,13 +175,4 @@ WHERE id IN (
 		return 0, result.Error
 	}
 	return result.RowsAffected, nil
-}
-
-func retentionSupportsSkipLocked(db *gorm.DB) bool {
-	if db == nil || db.Dialector == nil {
-		return false
-	}
-
-	name := strings.ToLower(strings.TrimSpace(db.Dialector.Name()))
-	return strings.Contains(name, "postgres")
 }

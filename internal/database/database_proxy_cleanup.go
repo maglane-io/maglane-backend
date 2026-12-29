@@ -88,7 +88,7 @@ func CleanupAutoRemovalViolations(ctx context.Context) (int64, []domain.Proxy, [
 		return 0, nil, nil, result.Error
 	}
 
-	inactive, refresh, err := LoadProxyQueueChangesForUint64(db, mapKeysUint64(pausedProxyIDs))
+	inactive, refresh, err := LoadProxyQueueChangesForUint64(db, setIDs(pausedProxyIDs))
 	return total, inactive, refresh, err
 }
 
@@ -120,7 +120,7 @@ func CleanupProxyLimitViolations(ctx context.Context) (int64, []domain.Proxy, []
 			allPaused[proxyID] = struct{}{}
 		}
 	}
-	inactive, refresh, err := LoadProxyQueueChangesForUint64(db, mapKeysUint64(allPaused))
+	inactive, refresh, err := LoadProxyQueueChangesForUint64(db, setIDs(allPaused))
 	return total, inactive, refresh, err
 }
 
@@ -173,7 +173,7 @@ func cleanupProxyLimitViolationsWithConfig(ctx context.Context, limitCfg config.
 			pausedIDs[proxyID] = struct{}{}
 		}
 	}
-	inactive, refresh, err := LoadProxyQueueChangesForUint64(db, mapKeysUint64(pausedIDs))
+	inactive, refresh, err := LoadProxyQueueChangesForUint64(db, setIDs(pausedIDs))
 	return totalPaused, inactive, refresh, err
 }
 
@@ -401,4 +401,12 @@ func deleteLockedOrphanProxies(tx *gorm.DB, ids []uint64, cutoff time.Time) (int
 func deleteOrphanProxiesAtOnce(db *gorm.DB, cutoff time.Time) (int64, error) {
 	result := db.Where(orphanProxyPredicate("proxies"), cutoff).Delete(&domain.Proxy{})
 	return result.RowsAffected, result.Error
+}
+
+func setIDs[T uint | uint64](set map[T]struct{}) []T {
+	ids := make([]T, 0, len(set))
+	for id := range set {
+		ids = append(ids, id)
+	}
+	return ids
 }

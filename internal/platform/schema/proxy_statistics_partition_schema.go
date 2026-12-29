@@ -31,7 +31,7 @@ func EnsureProxyStatisticsPartitionSchema(db *gorm.DB) error {
 	if !db.Migrator().HasTable(&domain.ProxyStatistic{}) {
 		return nil
 	}
-	if !pg.IsPostgresDialector(db) {
+	if !pg.IsPostgresDialect(db) {
 		return nil
 	}
 
@@ -107,7 +107,7 @@ func migrateProxyStatisticsToPartitioned(db *gorm.DB, now time.Time) error {
 	if db == nil {
 		return fmt.Errorf("nil database connection")
 	}
-	if !pg.IsPostgresDialector(db) {
+	if !pg.IsPostgresDialect(db) {
 		return nil
 	}
 

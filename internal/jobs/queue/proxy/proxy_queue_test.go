@@ -18,6 +18,14 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+func newTestProxyQueue(t *testing.T) (*RedisProxyQueue, *redis.Client, *miniredis.Miniredis) {
+	t.Helper()
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { client.Close() })
+	return NewRedisProxyQueue(client, nil), client, server
+}
+
 func TestQueueKeyForMember_DeterministicShard(t *testing.T) {
 	q := &RedisProxyQueue{
 		queueShardKeys: buildQueueShardKeys(8),
@@ -71,16 +79,8 @@ func TestParseProxyPopResult(t *testing.T) {
 func TestMigrateDequeuedProxyMember_RekeysAndWritesCurrentPayload(t *testing.T) {
 	configureProxyQueueEncryption(t)
 
-	redisServer, err := miniredis.Run()
-	if err != nil {
-		t.Fatalf("miniredis.Run failed: %v", err)
-	}
-	defer redisServer.Close()
+	queue, client, _ := newTestProxyQueue(t)
 
-	client := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
-	defer client.Close()
-
-	queue := NewRedisProxyQueue(client, nil)
 	ctx := context.Background()
 	oldMember := "legacy-route-hash"
 	oldPayload := `{"ID":12,"IP":"192.0.2.10","Port":8080,"Username":"CaseUser","Password":"CaseSecret","Hash":"bGVnYWN5LXJvdXRlLWhhc2g=","UserIDs":[5]}`
@@ -179,16 +179,8 @@ func TestNewQueuedProxy_DefaultStoresPlaintextCredentialsWorkspaceIDsAndHash(t *
 func TestAddToQueue_SkipsRouteWithoutActiveWorkspace(t *testing.T) {
 	configureProxyQueueEncryption(t)
 
-	redisServer, err := miniredis.Run()
-	if err != nil {
-		t.Fatalf("miniredis.Run failed: %v", err)
-	}
-	defer redisServer.Close()
+	queue, client, _ := newTestProxyQueue(t)
 
-	client := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
-	defer client.Close()
-
-	queue := NewRedisProxyQueue(client, nil)
 	pausedOnly := domain.Proxy{
 		ID:   31,
 		IP:   "192.0.2.31",
@@ -280,14 +272,7 @@ func TestQueuedProxyToDomainProxy_CurrentPlaintextPayloadReusesHashWithoutEncryp
 func TestGetNextProxy_RewritesEncryptedV1PayloadOnceWithoutRekeying(t *testing.T) {
 	configureProxyQueueEncryption(t)
 
-	redisServer, err := miniredis.Run()
-	if err != nil {
-		t.Fatalf("miniredis.Run failed: %v", err)
-	}
-	defer redisServer.Close()
-
-	client := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
-	defer client.Close()
+	queue, client, _ := newTestProxyQueue(t)
 
 	proxy := domain.Proxy{
 		ID:         27,
@@ -322,7 +307,6 @@ func TestGetNextProxy_RewritesEncryptedV1PayloadOnceWithoutRekeying(t *testing.T
 		t.Fatalf("marshal encrypted v1 payload: %v", err)
 	}
 
-	queue := NewRedisProxyQueue(client, nil)
 	ctx := context.Background()
 	member := string(proxy.Hash)
 	if err := client.Set(ctx, proxyKeyPrefix+member, legacyPayload, 0).Err(); err != nil {
@@ -374,16 +358,8 @@ func TestGetNextProxy_RewritesEncryptedV1PayloadOnceWithoutRekeying(t *testing.T
 func TestRequeueProxy_OnlyPersistsPayloadWhenRequested(t *testing.T) {
 	configureProxyQueueEncryption(t)
 
-	redisServer, err := miniredis.Run()
-	if err != nil {
-		t.Fatalf("miniredis.Run failed: %v", err)
-	}
-	defer redisServer.Close()
+	queue, client, _ := newTestProxyQueue(t)
 
-	client := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
-	defer client.Close()
-
-	queue := NewRedisProxyQueue(client, nil)
 	ctx := context.Background()
 	proxy := domain.Proxy{
 		ID:         42,
@@ -482,16 +458,8 @@ func configureProxyQueueEncryption(t *testing.T) {
 }
 
 func TestRequeueAll_ReschedulesQueuedMembersAcrossInterval(t *testing.T) {
-	redisServer, err := miniredis.Run()
-	if err != nil {
-		t.Fatalf("miniredis.Run failed: %v", err)
-	}
-	defer redisServer.Close()
+	queue, client, _ := newTestProxyQueue(t)
 
-	client := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
-	defer client.Close()
-
-	queue := NewRedisProxyQueue(client, nil)
 	ctx := context.Background()
 
 	members := []string{"member-a", "member-b", "member-c"}
@@ -558,16 +526,8 @@ func useUniformPace(t testing.TB, queue *RedisProxyQueue, interval time.Duration
 }
 
 func TestRemoveFromQueue_BulkMultiShardAndMixedLease(t *testing.T) {
-	redisServer, err := miniredis.Run()
-	if err != nil {
-		t.Fatalf("miniredis.Run failed: %v", err)
-	}
-	defer redisServer.Close()
+	queue, client, redisServer := newTestProxyQueue(t)
 
-	client := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
-	defer client.Close()
-
-	queue := NewRedisProxyQueue(client, nil)
 	ctx := context.Background()
 
 	// Exceed one 2,000-proxy flush batch so multiple variadic UNLINK/ZREM

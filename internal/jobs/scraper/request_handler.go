@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/go-rod/rod/lib/proto"
-	"github.com/go-rod/stealth"
 	"maglane/internal/config"
 	"maglane/internal/domain"
 	"maglane/internal/support"
@@ -15,6 +13,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/go-rod/rod/lib/proto"
+	"github.com/go-rod/stealth"
 )
 
 const (
@@ -30,11 +31,6 @@ func effectiveScrapeTimeout(timeout time.Duration) time.Duration {
 		return 30 * time.Second
 	}
 	return timeout
-}
-
-// ScraperRequest uses HTTP. Browser rendering is an explicit source setting.
-func ScraperRequest(url string, timeout time.Duration) (string, error) {
-	return ScraperRequestContext(context.Background(), url, domain.ScrapeFetchHTTP, timeout)
 }
 
 func ScraperRequestContext(parent context.Context, url, mode string, timeout time.Duration) (string, error) {
@@ -70,10 +66,6 @@ func scraperRequestContext(parent context.Context, url, mode string, timeout tim
 		}
 	}
 	return fetchBrowserWithPolicy(ctx, url, sharedBrowser(), strictPublic)
-}
-
-func fetchBrowser(ctx context.Context, url string, manager *browserManager) (html string, err error) {
-	return fetchBrowserWithPolicy(ctx, url, manager, false)
 }
 
 func fetchBrowserWithPolicy(ctx context.Context, url string, manager *browserManager, strictPublic bool) (html string, err error) {
@@ -332,11 +324,4 @@ func scraperCapturedMaxResponseBodyBytes() int64 {
 		limit = defaultScraperCapturedMaxBody
 	}
 	return int64(limit)
-}
-
-func validateScrapeRemoteIP(rawIP string) error {
-	if strings.TrimSpace(rawIP) == "" {
-		return nil
-	}
-	return support.ValidateOutboundIPLiteral(rawIP)
 }

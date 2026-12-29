@@ -8,10 +8,9 @@ import (
 	"maglane/internal/domain"
 	"maglane/internal/platform/pg"
 	"maglane/internal/platform/schema"
-	"maglane/internal/security"
+	testdb "maglane/internal/testkit/db"
 	workspaces "maglane/internal/workspace"
 
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -66,15 +65,9 @@ type legacyWorkspaceMigrationManagedProxy struct {
 func (legacyWorkspaceMigrationManagedProxy) TableName() string { return "user_proxies" }
 
 func TestSetupDBMigratesLegacyUserOwnershipToPersonalWorkspace(t *testing.T) {
-	t.Setenv("PROXY_ENCRYPTION_KEY", "workspace-migration-test-key")
-	security.ResetProxyCipherForTests()
-	t.Cleanup(security.ResetProxyCipherForTests)
-
+	testdb.UseProxyEncryptionKey(t)
 	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared&_fk=1", t.Name())
-	legacyDB, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open legacy database: %v", err)
-	}
+	legacyDB := testdb.OpenUnmigratedSQLite(t, dsn, &gorm.Config{})
 	if err := legacyDB.AutoMigrate(
 		&legacyWorkspaceMigrationUser{},
 		&legacyWorkspaceMigrationProxy{},

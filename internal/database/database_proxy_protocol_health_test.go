@@ -51,7 +51,7 @@ func assertProxyProtocolHealth(t *testing.T, db *gorm.DB) {
 
 	current := []domain.ProxyLatestStatistic{
 		{ProtocolID: 4, ConfigID: 0, ConfigKey: "", TransportProtocol: "tcp", Alive: true, ResponseTime: 640, CheckedAt: now.Add(-2 * time.Minute)},
-		{ProtocolID: 1, ConfigID: ensureTestConfigID(t, db, a.ID, "http-now"), ConfigKey: "http-now", TransportProtocol: "quic", Alive: true, ResponseTime: 410, Attempt: 1, LevelID: &elite.ID, CheckedAt: now.Add(-time.Minute)},
+		{ProtocolID: 1, ConfigID: testdb.EnsureConfigID(t, db, a.ID, "http-now"), ConfigKey: "http-now", TransportProtocol: "quic", Alive: true, ResponseTime: 410, Attempt: 1, LevelID: &elite.ID, CheckedAt: now.Add(-time.Minute)},
 	}
 	health, err := proxyProtocolHealth(db, a.ID, proxy.ID, current)
 	if err != nil {

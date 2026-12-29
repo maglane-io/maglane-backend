@@ -135,55 +135,11 @@ func getScrapeSourceProxies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	page := 1
-	if rawPage := strings.TrimSpace(r.URL.Query().Get("page")); rawPage != "" {
-		if parsed, parseErr := strconv.Atoi(rawPage); parseErr == nil && parsed > 0 {
-			page = parsed
-		}
-	}
-
-	pageSize := 0
-	if rawPageSize := strings.TrimSpace(r.URL.Query().Get("pageSize")); rawPageSize != "" {
-		if parsed, parseErr := strconv.Atoi(rawPageSize); parseErr == nil && parsed > 0 {
-			pageSize = parsed
-		}
-	}
-
-	search := strings.TrimSpace(r.URL.Query().Get("search"))
-	sortField := strings.TrimSpace(r.URL.Query().Get("sortField"))
-	sortOrder := strings.TrimSpace(r.URL.Query().Get("sortOrder"))
-	includeHealth := parseBoolQueryParam(r.URL.Query().Get("includeHealth"), true)
-	includeReputation := parseBoolQueryParam(r.URL.Query().Get("includeReputation"), true)
-
-	status := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
-	if status != "alive" && status != "dead" {
-		status = ""
-	}
-
-	filters := dto.ProxyListFilters{
-		States:           dto.NormalizeProxyStateFilters(r.URL.Query()["state"]),
-		Status:           status,
-		Protocols:        normalizeQueryList(r.URL.Query()["protocol"]),
-		MinHealthOverall: parseHealthPercentParam(r.URL.Query().Get("minHealthOverall")),
-		MinHealthHTTP:    parseHealthPercentParam(r.URL.Query().Get("minHealthHttp")),
-		MinHealthHTTPS:   parseHealthPercentParam(r.URL.Query().Get("minHealthHttps")),
-		MinHealthSOCKS4:  parseHealthPercentParam(r.URL.Query().Get("minHealthSocks4")),
-		MinHealthSOCKS5:  parseHealthPercentParam(r.URL.Query().Get("minHealthSocks5")),
-		Countries:        normalizeQueryList(r.URL.Query()["country"]),
-		Types:            normalizeQueryList(r.URL.Query()["type"]),
-		AnonymityLevels:  normalizeQueryList(r.URL.Query()["anonymity"]),
-		MaxTimeout:       parsePositiveIntParam(r.URL.Query().Get("maxTimeout")),
-		MaxRetries:       parsePositiveIntParam(r.URL.Query().Get("maxRetries")),
-		ReputationLabels: normalizeQueryList(r.URL.Query()["reputation"]),
-		TagIDs:           parseProxyTagFilterIDs(r.URL.Query()["tagId"]),
-	}
-
-	proxies, total, dbErr := database.GetScrapeSiteProxyPageWithOptions(userID, sourceID, page, pageSize, search, filters, database.ProxyPageQueryOptions{
-		IncludeHealth:     includeHealth,
-		IncludeReputation: includeReputation,
-		SortField:         sortField,
-		SortOrder:         sortOrder,
-	})
+	query := r.URL.Query()
+	page := max(1, parsePositiveIntParam(query.Get("page")))
+	pageSize := parsePositiveIntParam(query.Get("pageSize"))
+	search, filters, options := proxyPageParams(query)
+	proxies, total, dbErr := database.GetScrapeSiteProxyPageWithOptions(userID, sourceID, page, pageSize, search, filters, options)
 	if dbErr != nil {
 		log.Error("error retrieving scrape source proxies", "error", dbErr.Error(), "scrape_source_id", sourceID)
 		writeError(w, "Failed to retrieve scrape source proxies", http.StatusInternalServerError)
@@ -441,11 +397,11 @@ func saveScrapingSources(w http.ResponseWriter, r *http.Request) {
 			"error": "One or more scrape sources are not allowed",
 		}
 		if len(blockedSources) > 0 {
-			payload["blocked_sources"] = dedupeStrings(blockedSources)
+			payload["blocked_sources"] = dedupe(blockedSources)
 			payload["websiteBlacklist"] = config.GetConfig().WebsiteBlacklist
 		}
 		if len(unsafeSources) > 0 {
-			payload["unsafe_sources"] = dedupeStrings(unsafeSources)
+			payload["unsafe_sources"] = dedupe(unsafeSources)
 		}
 
 		writeJSON(w, http.StatusBadRequest, payload)
@@ -520,25 +476,6 @@ func errString(err error) string {
 		return ""
 	}
 	return err.Error()
-}
-
-func dedupeStrings(values []string) []string {
-	seen := make(map[string]struct{}, len(values))
-	out := make([]string, 0, len(values))
-
-	for _, v := range values {
-		v = strings.TrimSpace(v)
-		if v == "" {
-			continue
-		}
-		if _, ok := seen[v]; ok {
-			continue
-		}
-		seen[v] = struct{}{}
-		out = append(out, v)
-	}
-
-	return out
 }
 
 func getRobotsRespectSetting(w http.ResponseWriter, r *http.Request) {

@@ -29,9 +29,9 @@ func TestFilterProxiesForExport_ReputationMatch(t *testing.T) {
 		},
 	}
 
-	settings := dto.ExportSettings{
+	settings := dto.ExportSettings{ProxySelection: dto.ProxySelection{
 		ReputationLabels: []string{"good"},
-	}
+	}}
 
 	filtered := filterProxiesForExport(proxies, settings)
 
@@ -63,11 +63,11 @@ func TestFilterProxiesForExport_ProtocolSpecificSelection(t *testing.T) {
 		},
 	}
 
-	settings := dto.ExportSettings{
+	settings := dto.ExportSettings{ProxySelection: dto.ProxySelection{
 		ReputationLabels: []string{"good"},
 		Filter:           true,
 		Https:            true,
-	}
+	}}
 
 	filtered := filterProxiesForExport(proxies, settings)
 

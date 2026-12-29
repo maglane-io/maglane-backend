@@ -8,7 +8,7 @@ import (
 )
 
 func TestReadSettings_ReturnsErrorForInvalidJSONAndKeepsExistingConfig(t *testing.T) {
-	withTempSettingsWorkingDir(t)
+	t.Chdir(t.TempDir())
 	resetConfigAfterTest(t)
 
 	if err := os.MkdirAll(settingsDirectoryPath, 0o755); err != nil {
@@ -33,7 +33,7 @@ func TestReadSettings_ReturnsErrorForInvalidJSONAndKeepsExistingConfig(t *testin
 }
 
 func TestReadSettings_CreatesDefaultSettingsFileWhenMissing(t *testing.T) {
-	withTempSettingsWorkingDir(t)
+	t.Chdir(t.TempDir())
 	resetConfigAfterTest(t)
 
 	if err := ReadSettings(); err != nil {
@@ -108,7 +108,7 @@ func TestNormalizeThreadSettings_EnforcesMinimumThreadCount(t *testing.T) {
 }
 
 func TestSetConfig_DoesNotPersistConfigWhenBroadcastFails(t *testing.T) {
-	withTempSettingsWorkingDir(t)
+	t.Chdir(t.TempDir())
 	resetConfigAfterTest(t)
 
 	previousCfg := Config{}
@@ -170,7 +170,7 @@ func TestSetConfig_DoesNotPersistConfigWhenBroadcastFails(t *testing.T) {
 }
 
 func TestSetConfig_SucceedsWhenPostRenamePermissionEnforcementFails(t *testing.T) {
-	withTempSettingsWorkingDir(t)
+	t.Chdir(t.TempDir())
 	resetConfigAfterTest(t)
 
 	previousCfg := Config{}
@@ -232,23 +232,6 @@ func TestSetConfig_SucceedsWhenPostRenamePermissionEnforcementFails(t *testing.T
 	if persisted.Checker.Timeout != newCfg.Checker.Timeout {
 		t.Fatalf("settings file not updated: timeout=%d want %d", persisted.Checker.Timeout, newCfg.Checker.Timeout)
 	}
-}
-
-func withTempSettingsWorkingDir(t *testing.T) {
-	t.Helper()
-
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-
-	tempDir := t.TempDir()
-	if err := os.Chdir(tempDir); err != nil {
-		t.Fatalf("chdir temp dir: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = os.Chdir(cwd)
-	})
 }
 
 func resetConfigAfterTest(t *testing.T) {

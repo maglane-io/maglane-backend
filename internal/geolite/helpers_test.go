@@ -2,9 +2,7 @@ package geolite
 
 import (
 	"context"
-	"os"
 	"testing"
-	"time"
 
 	"maglane/internal/database"
 	"maglane/internal/domain"
@@ -13,7 +11,6 @@ import (
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 // setupGeoLitePostgres opens an isolated, migrated PostgreSQL schema from the
@@ -53,33 +50,4 @@ func setupIPGeolocationTest(t *testing.T) *gorm.DB {
 		t.Fatal(err)
 	}
 	return db
-}
-
-type checkerScaleQueryLogger struct {
-	logger.Interface
-	queries []string
-}
-
-func (l *checkerScaleQueryLogger) Trace(ctx context.Context, begin time.Time, fc func() (string, int64), err error) {
-	sql, _ := fc()
-	l.queries = append(l.queries, sql)
-	l.Interface.Trace(ctx, begin, fc, err)
-}
-
-func withTempRuntimeWorkingDir(t *testing.T) {
-	t.Helper()
-
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-
-	tempDir := t.TempDir()
-	if err := os.Chdir(tempDir); err != nil {
-		t.Fatalf("chdir temp dir: %v", err)
-	}
-
-	t.Cleanup(func() {
-		_ = os.Chdir(cwd)
-	})
 }

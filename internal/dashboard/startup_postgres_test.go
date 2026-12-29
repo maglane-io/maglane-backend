@@ -12,6 +12,7 @@ import (
 
 	"maglane/internal/domain"
 	"maglane/internal/evidence"
+	testdb "maglane/internal/testkit/db"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -62,7 +63,7 @@ func TestDashboardWholeInventoryOwnershipPlanPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := range workspaces {
-		ensureDashboardWorkspaceConfigIDs(t, db, &workspaces[i])
+		testdb.EnsureWorkspaceConfigIDs(t, db, &workspaces[i])
 	}
 	for _, workspace := range workspaces {
 		if err := db.Create(&domain.WorkspaceJudge{WorkspaceID: workspace.ID, JudgeID: 1}).Error; err != nil {
@@ -116,9 +117,9 @@ SELECT w.id,w.checker_http_config_id,n,1,n,'2026-10-22 12:00:00+00',true,100,1,1
 			t.Fatal("generated dashboard query did not contain its production evidence source", name)
 		}
 		queries["old-"+name] = strings.Replace(query, newInner, oldInner, 1)
-		plan := explainProxyRead(t, db, "dashboard-"+name+"-ownership-plan.json", query)
+		plan := testdb.ExplainProxyRead(t, db, "dashboard-"+name+"-ownership-plan.json", query)
 		var ownershipScans int
-		visitProxyReadPlan(plan, func(node map[string]any) {
+		testdb.VisitPlan(plan, func(node map[string]any) {
 			if node["Relation Name"] != "user_proxies" {
 				return
 			}

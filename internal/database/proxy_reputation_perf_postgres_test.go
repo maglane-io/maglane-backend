@@ -961,7 +961,7 @@ func TestRecalculateProxyReputationsPrunesExpiredWindowChecksPostgres(t *testing
 			if err := db.Raw(`EXPLAIN (ANALYZE, FORMAT JSON)
 				SELECT DISTINCT statistic_id
 				FROM proxy_latest_statistics
-				WHERE statistic_id = ANY(CAST(? AS bigint[]))`, pg.Uint64ArrayLiteral([]uint64{keptDormantHTTPStatID})).Scan(&retainedPlan).Error; err != nil {
+				WHERE statistic_id = ANY(CAST(? AS bigint[]))`, pg.UintArrayLiteral([]uint64{keptDormantHTTPStatID})).Scan(&retainedPlan).Error; err != nil {
 				t.Fatal(err)
 			}
 			if !strings.Contains(retainedPlan, "idx_proxy_latest_statistics_statistic_id") {
@@ -1042,9 +1042,9 @@ CROSS JOIN LATERAL (
 	var raw string
 	if err := db.Raw(
 		query,
-		pg.Uint64ArrayLiteral(ids),
+		pg.UintArrayLiteral(ids),
 		postgresTimestamptzArrayLiteral(sinceAts),
-		pg.Uint64ArrayLiteral(sinceIDs),
+		pg.UintArrayLiteral(sinceIDs),
 		batchMinSinceAt.UTC(),
 		reputationSampleLimit,
 	).Scan(&raw).Error; err != nil {

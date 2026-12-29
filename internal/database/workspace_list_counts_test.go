@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"maglane/internal/domain"
+	testdb "maglane/internal/testkit/db"
 	"maglane/internal/workspace"
 )
 
@@ -16,8 +17,8 @@ func TestWorkspaceListCountsSharedRoutesAndEmptyMemberships(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	first := createTestWorkspaceForUser(t, db, owner)
-	second := createTestWorkspaceForUser(t, db, other)
+	first := testdb.CreateWorkspaceForUser(t, db, owner)
+	second := testdb.CreateWorkspaceForUser(t, db, other)
 	empty := domain.Workspace{Name: "Empty shared workspace"}
 	if err := db.Create(&empty).Error; err != nil {
 		t.Fatal(err)

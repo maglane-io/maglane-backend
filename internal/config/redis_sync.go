@@ -21,7 +21,6 @@ type redisSyncState struct {
 	mu     sync.RWMutex
 	client *redis.Client
 	ctx    context.Context
-	cancel context.CancelFunc
 }
 
 var globalRedisSync redisSyncState
@@ -36,21 +35,17 @@ func EnableRedisSynchronization(ctx context.Context, client *redis.Client) {
 		ctx = context.Background()
 	}
 
-	syncCtx, cancel := context.WithCancel(ctx)
-
 	globalRedisSync.mu.Lock()
 	if globalRedisSync.client != nil {
 		globalRedisSync.mu.Unlock()
-		cancel()
 		return
 	}
 
 	globalRedisSync.client = client
-	globalRedisSync.ctx = syncCtx
-	globalRedisSync.cancel = cancel
+	globalRedisSync.ctx = ctx
 	globalRedisSync.mu.Unlock()
 
-	loaded, err := loadConfigFromRedis(syncCtx, client)
+	loaded, err := loadConfigFromRedis(ctx, client)
 	if err != nil {
 		log.Error("Config sync: failed to load configuration from redis", "error", err)
 	}
@@ -64,7 +59,7 @@ func EnableRedisSynchronization(ctx context.Context, client *redis.Client) {
 		}
 	}
 
-	go subscribeToConfigUpdates(syncCtx, client)
+	go subscribeToConfigUpdates(ctx, client)
 }
 
 func loadConfigFromRedis(ctx context.Context, client *redis.Client) (bool, error) {

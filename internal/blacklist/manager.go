@@ -43,13 +43,7 @@ type atomicMap struct {
 }
 
 func (a *atomicMap) Load() map[string]struct{} {
-	raw, ok := a.val.Load().(map[string]struct{})
-	if !ok || raw == nil {
-		empty := make(map[string]struct{})
-		a.val.Store(empty)
-		return empty
-	}
-	return raw
+	return a.val.Load().(map[string]struct{})
 }
 
 func (a *atomicMap) Store(m map[string]struct{}) {
@@ -71,13 +65,7 @@ type atomicRangeCache struct {
 }
 
 func (a *atomicRangeCache) Load() blacklistRangeCache {
-	raw, ok := a.val.Load().(blacklistRangeCache)
-	if !ok {
-		empty := blacklistRangeCache{}
-		a.val.Store(empty)
-		return empty
-	}
-	return raw
+	return a.val.Load().(blacklistRangeCache)
 }
 
 func (a *atomicRangeCache) Store(r blacklistRangeCache) {
@@ -86,9 +74,7 @@ func (a *atomicRangeCache) Store(r blacklistRangeCache) {
 
 type RefreshOutcome struct {
 	Sources          int
-	TotalFromSources int
 	NewIPs           int
-	NewRanges        int
 	TotalCachedIPs   int
 	TotalRanges      int
 	RelationsRemoved int64
@@ -98,11 +84,6 @@ type RefreshOutcome struct {
 func init() {
 	cache.Store(make(map[string]struct{}))
 	rangeCache.Store(blacklistRangeCache{})
-}
-
-// Initialize hydrates the in-memory blacklist cache.
-func Initialize(ctx context.Context) error {
-	return LoadCache(ctx)
 }
 
 // LoadCache refreshes the in-memory blacklist IP set from the database.
@@ -132,14 +113,6 @@ func toSet(ips []string) map[string]struct{} {
 		}
 	}
 	return m
-}
-
-func cloneSet(m map[string]struct{}) map[string]struct{} {
-	cp := make(map[string]struct{}, len(m))
-	for k := range m {
-		cp[k] = struct{}{}
-	}
-	return cp
 }
 
 // FilterProxies separates allowed proxies from those using blacklisted IPs.
@@ -214,11 +187,6 @@ func StartRefreshRoutine(ctx context.Context) {
 	}
 }
 
-// RunRefresh triggers a refresh immediately (outside of the scheduled loop).
-func RunRefresh(ctx context.Context, reason string, force bool) {
-	triggerRefresh(ctx, reason, force)
-}
-
 func runRefreshLoop(ctx context.Context, intervalValue *atomic.Value, updateSignal <-chan struct{}) {
 	current := intervalValue.Load().(time.Duration)
 	if current <= 0 {
@@ -228,14 +196,14 @@ func runRefreshLoop(ctx context.Context, intervalValue *atomic.Value, updateSign
 	ticker := time.NewTicker(current)
 	defer ticker.Stop()
 
-	triggerRefresh(ctx, "startup", true)
+	RunRefresh(ctx, "startup", true)
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			triggerRefresh(ctx, "scheduled", false)
+			RunRefresh(ctx, "scheduled", false)
 		case <-updateSignal:
 			newInterval := intervalValue.Load().(time.Duration)
 			if newInterval <= 0 {
@@ -251,7 +219,8 @@ func runRefreshLoop(ctx context.Context, intervalValue *atomic.Value, updateSign
 	}
 }
 
-func triggerRefresh(ctx context.Context, reason string, force bool) {
+// RunRefresh refreshes the blacklist and evicts orphaned routes from the queue.
+func RunRefresh(ctx context.Context, reason string, force bool) {
 	outcome, err := Refresh(ctx, reason, force)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -261,10 +230,6 @@ func triggerRefresh(ctx context.Context, reason string, force bool) {
 		}
 		return
 	}
-	if outcome == nil {
-		return
-	}
-
 	if len(outcome.OrphanedProxies) > 0 {
 		if err := proxyqueue.PublicProxyQueue.RemoveFromQueue(outcome.OrphanedProxies); err != nil {
 			log.Warn("Failed to purge blacklisted proxies from queue", "error", err)
@@ -300,18 +265,15 @@ func Refresh(ctx context.Context, reason string, force bool) (*RefreshOutcome, e
 	if err != nil {
 		return nil, err
 	}
-	if result == nil {
-		return nil, nil
-	}
-	outcome, _ := result.(*RefreshOutcome)
-	return outcome, nil
+	return result.(*RefreshOutcome), nil
 }
 
 func doRefresh(ctx context.Context, reason string, force bool) (*RefreshOutcome, error) {
 	cfg := config.GetConfig()
 	sources := append([]string(nil), cfg.BlacklistSources...)
 
-	before := cloneSet(cache.Load())
+	// LoadCache replaces each snapshot. Readers never mutate the published maps.
+	before := cache.Load()
 	beforeRanges := rangeCache.Load().entries
 
 	if len(sources) == 0 {
@@ -326,10 +288,8 @@ func doRefresh(ctx context.Context, reason string, force bool) (*RefreshOutcome,
 	}
 
 	var (
-		totalFromSources int
-		totalRanges      int
-		allIPs           []domain.BlacklistedIP
-		allRanges        []domain.BlacklistedRange
+		allIPs    []domain.BlacklistedIP
+		allRanges []domain.BlacklistedRange
 	)
 
 	for _, src := range sources {
@@ -341,9 +301,6 @@ func doRefresh(ctx context.Context, reason string, force bool) (*RefreshOutcome,
 			log.Warn("Blacklist fetch failed", "source", src, "error", fetchErr)
 			continue
 		}
-
-		totalFromSources += len(ips)
-		totalRanges += len(ranges)
 
 		for _, ip := range ips {
 			allIPs = append(allIPs, domain.BlacklistedIP{IP: ip, Source: src})
@@ -394,9 +351,7 @@ func doRefresh(ctx context.Context, reason string, force bool) (*RefreshOutcome,
 
 	return &RefreshOutcome{
 		Sources:          len(sources),
-		TotalFromSources: totalFromSources,
 		NewIPs:           len(newIPs),
-		NewRanges:        len(newRanges),
 		TotalCachedIPs:   len(current),
 		TotalRanges:      len(currentRanges),
 		RelationsRemoved: removed,

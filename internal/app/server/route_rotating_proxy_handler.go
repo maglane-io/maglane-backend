@@ -164,22 +164,30 @@ func replaceRotatorFilters(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func deleteRotatingProxy(w http.ResponseWriter, r *http.Request) {
+func rotatingProxyRequestIDs(w http.ResponseWriter, r *http.Request) (uint, uint64, bool) {
 	userID, err := workspaceIDFromRequest(r)
 	if err != nil {
 		writeError(w, "Unauthorized", http.StatusUnauthorized)
-		return
+		return 0, 0, false
 	}
 
 	rawID := strings.TrimSpace(r.PathValue("id"))
 	if rawID == "" {
 		writeError(w, "Missing rotating proxy id", http.StatusBadRequest)
-		return
+		return 0, 0, false
 	}
 
 	id, convErr := strconv.ParseUint(rawID, 10, 64)
 	if convErr != nil {
 		writeError(w, "Invalid rotating proxy id", http.StatusBadRequest)
+		return 0, 0, false
+	}
+	return userID, id, true
+}
+
+func deleteRotatingProxy(w http.ResponseWriter, r *http.Request) {
+	userID, id, ok := rotatingProxyRequestIDs(w, r)
+	if !ok {
 		return
 	}
 
@@ -194,21 +202,8 @@ func deleteRotatingProxy(w http.ResponseWriter, r *http.Request) {
 }
 
 func getNextRotatingProxy(w http.ResponseWriter, r *http.Request) {
-	userID, err := workspaceIDFromRequest(r)
-	if err != nil {
-		writeError(w, "Unauthorized", http.StatusUnauthorized)
-		return
-	}
-
-	rawID := strings.TrimSpace(r.PathValue("id"))
-	if rawID == "" {
-		writeError(w, "Missing rotating proxy id", http.StatusBadRequest)
-		return
-	}
-
-	id, convErr := strconv.ParseUint(rawID, 10, 64)
-	if convErr != nil {
-		writeError(w, "Invalid rotating proxy id", http.StatusBadRequest)
+	userID, id, ok := rotatingProxyRequestIDs(w, r)
+	if !ok {
 		return
 	}
 
@@ -297,15 +292,9 @@ func loadAvailableRotatorInstances() ([]dto.RotatingProxyInstance, error) {
 			start, end = support.GetRotatingProxyPortRange()
 		}
 		total := end - start + 1
-		if total < 0 {
-			total = 0
-		}
 		used := usageByInstance[id]
 		free := total - used
-		if free < 0 {
-			free = 0
-		}
-		if free == 0 {
+		if free <= 0 {
 			continue
 		}
 

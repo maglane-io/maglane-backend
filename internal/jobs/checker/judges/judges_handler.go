@@ -123,17 +123,6 @@ func GetSortedJudgesByID() []*domain.Judge {
 	return sortedJudges
 }
 
-// AddJudgesToWorkspaces atomically adds the judges and their regexes to each
-// workspace's local cache, then broadcasts the change to other instances.
-func AddJudgesToWorkspaces(workspaceIDs []uint, judgesWithRegex []domain.JudgeWithRegex) {
-	if len(workspaceIDs) == 0 || len(judgesWithRegex) == 0 {
-		return
-	}
-
-	addJudgesToWorkspacesLocal(workspaceIDs, judgesWithRegex)
-	broadcastAddJudgesToWorkspaces(workspaceIDs, judgesWithRegex)
-}
-
 // SetWorkspaceJudges replaces a workspace's local judge cache in one atomic
 // swap, then broadcasts the change to other instances.
 func SetWorkspaceJudges(workspaceID uint, judgesWithRegex []domain.JudgeWithRegex) {

@@ -11,7 +11,7 @@ import (
 )
 
 func TestTriggerGeoLiteUpdate_RunsProxyGeoRefreshAfterSuccessfulUpdate(t *testing.T) {
-	withTempRuntimeWorkingDir(t)
+	t.Chdir(t.TempDir())
 
 	originalCfg := config.GetConfig()
 	originalUpdate := updateGeoLiteDatabases
@@ -58,7 +58,7 @@ func TestTriggerGeoLiteUpdate_RunsProxyGeoRefreshAfterSuccessfulUpdate(t *testin
 }
 
 func TestTriggerGeoLiteUpdate_DoesNotRunWhenDisabled(t *testing.T) {
-	withTempRuntimeWorkingDir(t)
+	t.Chdir(t.TempDir())
 
 	originalCfg := config.GetConfig()
 	originalUpdate := updateGeoLiteDatabases
@@ -91,7 +91,7 @@ func TestTriggerGeoLiteUpdate_DoesNotRunWhenDisabled(t *testing.T) {
 }
 
 func TestTriggerGeoLiteUpdate_DoesNotRunProxyGeoRefreshWhenUpdateFails(t *testing.T) {
-	withTempRuntimeWorkingDir(t)
+	t.Chdir(t.TempDir())
 
 	originalCfg := config.GetConfig()
 	originalUpdate := updateGeoLiteDatabases

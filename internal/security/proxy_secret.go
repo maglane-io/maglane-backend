@@ -101,45 +101,11 @@ func validateProxyEncryptionKey(raw string) error {
 		return fmt.Errorf("proxy encryption key is too short for strict mode: need at least %d characters", proxyEncryptionKeyMin)
 	}
 
-	if isKnownPlaceholderProxySecret(raw) {
+	if config.IsPlaceholderSecret(raw, "changeme", "changemetoastrongkey", "proxyencryptionkey", "yourproxyencryptionkey") {
 		return errors.New("proxy encryption key uses a known placeholder value; set a strong unique secret")
 	}
 
 	return nil
-}
-
-func isKnownPlaceholderProxySecret(secret string) bool {
-	placeholders := map[string]struct{}{
-		"changeme":               {},
-		"changemetoastrongkey":   {},
-		"proxyencryptionkey":     {},
-		"yourproxyencryptionkey": {},
-	}
-
-	normalized := normalizeSecretValue(secret)
-	if normalized == "" {
-		return false
-	}
-
-	_, exists := placeholders[normalized]
-	return exists
-}
-
-func normalizeSecretValue(secret string) string {
-	secret = strings.ToLower(strings.TrimSpace(secret))
-	if secret == "" {
-		return ""
-	}
-
-	var builder strings.Builder
-	builder.Grow(len(secret))
-	for _, r := range secret {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			builder.WriteRune(r)
-		}
-	}
-
-	return builder.String()
 }
 
 func normalizeKey(key []byte) []byte {

@@ -269,7 +269,7 @@ func reconcileBulkDeleteCheckerRevision(db *gorm.DB, workspaceID uint, sharedRev
 			chunk := committedIDs[start:min(start+batchSize, len(committedIDs))]
 			if err := tx.Exec(
 				`UPDATE checker_proxy_changes SET revision = ?, updated_at = CURRENT_TIMESTAMP WHERE workspace_id = ? AND proxy_id = ANY(CAST(? AS bigint[])) AND deleted = TRUE`,
-				finalRevision, workspaceID, pg.Uint64ArrayLiteral(chunk),
+				finalRevision, workspaceID, pg.UintArrayLiteral(chunk),
 			).Error; err != nil {
 				return err
 			}
@@ -301,7 +301,7 @@ func deleteWorkspaceProxyFilterIndexes(tx *gorm.DB, workspaceID uint, proxyIDs [
 	if pg.IsPostgresDialect(tx) {
 		return tx.Exec(
 			`DELETE FROM user_proxy_filter_indexes WHERE workspace_id = ? AND proxy_id = ANY(CAST(? AS bigint[]))`,
-			workspaceID, pg.Uint64ArrayLiteral(proxyIDs),
+			workspaceID, pg.UintArrayLiteral(proxyIDs),
 		).Error
 	}
 	return tx.
@@ -334,7 +334,7 @@ func loadOrphanProxyHashes(db *gorm.DB, proxyIDs []uint64) ([]domain.Proxy, erro
 			query = `SELECT p.id, p.hash FROM proxies p
 WHERE p.id = ANY(CAST(? AS bigint[]))
   AND NOT EXISTS (SELECT 1 FROM user_proxies up WHERE up.proxy_id = p.id)`
-			arg = pg.Uint64ArrayLiteral(chunk)
+			arg = pg.UintArrayLiteral(chunk)
 		} else {
 			query = `SELECT p.id, p.hash FROM proxies p
 WHERE p.id IN ?
@@ -618,7 +618,7 @@ FROM locked
 WHERE up.workspace_id = locked.workspace_id
   AND up.proxy_id = locked.proxy_id
 RETURNING up.workspace_id, up.proxy_id
-`, pg.UintArrayLiteral(wsIDs), pg.Uint64ArrayLiteral(proxyIDs),
+`, pg.UintArrayLiteral(wsIDs), pg.UintArrayLiteral(proxyIDs),
 				domain.ManagedProxyStateActive, domain.ManagedProxyStatePaused, domain.ManagedProxyPauseReasonFailure, now, now,
 			).Scan(&paused).Error; err != nil {
 				return err
@@ -860,7 +860,7 @@ WHERE p.id = ANY(CAST(? AS bigint[]))
       SELECT 1 FROM user_proxies up
       WHERE up.proxy_id = p.id AND up.state = ?
   )
-`, pg.Uint64ArrayLiteral(chunk), domain.ManagedProxyStateActive).Rows()
+`, pg.UintArrayLiteral(chunk), domain.ManagedProxyStateActive).Rows()
 		if err != nil {
 			return nil, err
 		}

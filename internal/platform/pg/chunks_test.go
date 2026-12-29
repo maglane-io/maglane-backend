@@ -15,8 +15,8 @@ func TestUint64ArrayLiteral(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := Uint64ArrayLiteral(tc.in); got != tc.want {
-				t.Fatalf("Uint64ArrayLiteral(%v) = %q, want %q", tc.in, got, tc.want)
+			if got := UintArrayLiteral(tc.in); got != tc.want {
+				t.Fatalf("UintArrayLiteral(%v) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
 	}

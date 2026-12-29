@@ -14,6 +14,7 @@ import (
 	"maglane/internal/checkpace"
 	"maglane/internal/config"
 	"maglane/internal/domain"
+	testdb "maglane/internal/testkit/db"
 	workspaces "maglane/internal/workspace"
 
 	"gorm.io/gorm"
@@ -42,12 +43,12 @@ func TestWorkspaceAllowancesMeterChecksScrapesAndInheritDefaults(t *testing.T) {
 	if err := db.Create(&owner).Error; err != nil {
 		t.Fatal(err)
 	}
-	workspace := createTestWorkspaceForUser(t, db, owner)
+	workspace := testdb.CreateWorkspaceForUser(t, db, owner)
 	other := domain.User{Email: "allowance-other@example.test", Password: "hash", Role: "user"}
 	if err := db.Create(&other).Error; err != nil {
 		t.Fatal(err)
 	}
-	quiet := createTestWorkspaceForUser(t, db, other)
+	quiet := testdb.CreateWorkspaceForUser(t, db, other)
 
 	inserted, err := InsertAndGetProxiesWithWorkspace([]domain.Proxy{
 		{IP: "192.0.2.10", Port: 8080, Country: "N/A", EstimatedType: "N/A"},
@@ -130,12 +131,12 @@ func TestPreserveLegacyCadenceKeepsEveryWorkspaceAtItsOldTimer(t *testing.T) {
 	if err := db.Create(&owner).Error; err != nil {
 		t.Fatal(err)
 	}
-	plain := createTestWorkspaceForUser(t, db, owner)
+	plain := testdb.CreateWorkspaceForUser(t, db, owner)
 	other := domain.User{Email: "legacy-other@example.test", Password: "hash", Role: "user"}
 	if err := db.Create(&other).Error; err != nil {
 		t.Fatal(err)
 	}
-	slowPlan := createTestWorkspaceForUser(t, db, other)
+	slowPlan := testdb.CreateWorkspaceForUser(t, db, other)
 	if err := db.Model(&domain.WorkspaceSubscription{}).Where("workspace_id = ?", slowPlan.ID).
 		Update("minimum_check_interval_seconds", 6*3600).Error; err != nil {
 		t.Fatal(err)
@@ -144,7 +145,7 @@ func TestPreserveLegacyCadenceKeepsEveryWorkspaceAtItsOldTimer(t *testing.T) {
 	if err := db.Create(&third).Error; err != nil {
 		t.Fatal(err)
 	}
-	chosen := createTestWorkspaceForUser(t, db, third)
+	chosen := testdb.CreateWorkspaceForUser(t, db, third)
 	if err := db.Model(&domain.Workspace{}).Where("id = ?", chosen.ID).Update("check_interval_seconds", 600).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +186,7 @@ func TestChecksPerCycleCountsOnlyActiveRoutesAndObservedRetries(t *testing.T) {
 	if err := db.Create(&owner).Error; err != nil {
 		t.Fatal(err)
 	}
-	workspace := createTestWorkspaceForUser(t, db, owner)
+	workspace := testdb.CreateWorkspaceForUser(t, db, owner)
 	routes, err := InsertAndGetProxiesWithWorkspace([]domain.Proxy{
 		{IP: "203.0.113.10", Port: 8080, Country: "N/A", EstimatedType: "N/A"},
 		{IP: "203.0.113.11", Port: 8080, Country: "N/A", EstimatedType: "N/A"},
@@ -262,7 +263,7 @@ func TestLargeTagRuleWorkspaceIsCountedOncePerPeriod(t *testing.T) {
 	if err := db.Create(&owner).Error; err != nil {
 		t.Fatal(err)
 	}
-	workspace := createTestWorkspaceForUser(t, db, owner)
+	workspace := testdb.CreateWorkspaceForUser(t, db, owner)
 	planDeltas.Delete(workspace.ID)
 	t.Cleanup(func() { planDeltas.Delete(workspace.ID) })
 	addRoutes := func(first, count int) []domain.Proxy {
@@ -695,7 +696,7 @@ func TestWorkspaceCadenceValidationLoadingAndWarnings(t *testing.T) {
 	if err := db.Create(&owner).Error; err != nil {
 		t.Fatal(err)
 	}
-	workspace := createTestWorkspaceForUser(t, db, owner)
+	workspace := testdb.CreateWorkspaceForUser(t, db, owner)
 	if err := db.Model(&domain.WorkspaceSubscription{}).Where("workspace_id = ?", workspace.ID).
 		Updates(map[string]any{"minimum_check_interval_seconds": 300, "monthly_checks": 10_000}).Error; err != nil {
 		t.Fatal(err)
@@ -756,7 +757,7 @@ func TestUnlimitedWorkspaceRequiresFixedIntervalAndInheritsInstanceDefault(t *te
 	if err := db.Create(&owner).Error; err != nil {
 		t.Fatal(err)
 	}
-	workspace := createTestWorkspaceForUser(t, db, owner)
+	workspace := testdb.CreateWorkspaceForUser(t, db, owner)
 	ctx := context.Background()
 
 	if err := workspaces.UpdateWorkspaceAllowances(ctx, workspace.ID, dto.WorkspaceAllowanceUpdateRequest{UnlimitedChecks: true}); err != nil {

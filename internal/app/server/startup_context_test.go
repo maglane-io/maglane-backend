@@ -27,7 +27,7 @@ func TestOpenRoutesHonorsExpiredStartupContext(t *testing.T) {
 // The API reads allowance usage and check usage health from the process's
 // Pacer; it has none of its own to fall back on.
 func TestOpenRoutesRequiresTheProcessPacer(t *testing.T) {
-	if err := OpenRoutes(context.Background(), -1, nil, nil, nil, nil); err == nil {
-		t.Fatal("API opened without a Pacer")
+	if err := OpenRoutes(context.Background(), -1, nil, nil, nil, nil); err == nil || err.Error() != "server: OpenRoutes needs the process's Pacer" {
+		t.Fatalf("expected missing Pacer error, got %v", err)
 	}
 }

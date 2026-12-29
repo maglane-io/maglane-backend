@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"maglane/internal/api/dto"
 	"maglane/internal/database"
 	"maglane/internal/domain"
 	sitequeue "maglane/internal/jobs/queue/sites"
@@ -24,9 +23,7 @@ var forceScrapeSite = func(site domain.ScrapeSite) error {
 var getScrapeSchedule = func(ctx context.Context, url, mode string) (time.Time, string, error) {
 	return sitequeue.PublicScrapeSiteQueue.GetScrapeSchedule(ctx, url, mode)
 }
-var getScrapeSourceDetailForUser = func(userID uint, sourceID uint64) (*dto.ScrapeSiteDetail, error) {
-	return database.GetScrapeSiteDetail(userID, sourceID)
-}
+var getScrapeSourceDetailForUser = database.GetScrapeSiteDetail
 
 var deleteScrapeSiteRelations = scrapestore.DeleteScrapeSiteRelation
 var removeScrapeSitesFromQueue = func(sites []domain.ScrapeSite) error {

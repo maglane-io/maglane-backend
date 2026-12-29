@@ -6,7 +6,7 @@ import (
 )
 
 func TestDefaultSettingsShipMonthlyAllowances(t *testing.T) {
-	withTempSettingsWorkingDir(t)
+	t.Chdir(t.TempDir())
 	resetConfigAfterTest(t)
 	t.Cleanup(ClearLegacyCadence)
 
@@ -26,7 +26,7 @@ func TestDefaultSettingsShipMonthlyAllowances(t *testing.T) {
 }
 
 func TestReadSettingsCapturesLegacyTimersForConversion(t *testing.T) {
-	withTempSettingsWorkingDir(t)
+	t.Chdir(t.TempDir())
 	resetConfigAfterTest(t)
 	t.Cleanup(ClearLegacyCadence)
 
@@ -55,7 +55,7 @@ func TestReadSettingsCapturesLegacyTimersForConversion(t *testing.T) {
 }
 
 func TestReadSettingsIgnoresLegacyTimersOnceAllowancesExist(t *testing.T) {
-	withTempSettingsWorkingDir(t)
+	t.Chdir(t.TempDir())
 	resetConfigAfterTest(t)
 	t.Cleanup(ClearLegacyCadence)
 

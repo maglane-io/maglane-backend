@@ -24,7 +24,7 @@ const retiredTableLockTimeout = "5s"
 // releases in a rolling upgrade never write to a dropped table. Installations
 // must not skip that release.
 func DropRetiredDailyCheckCounters(db *gorm.DB) error {
-	if !pg.IsPostgresDialector(db) {
+	if !pg.IsPostgresDialect(db) {
 		for _, table := range retiredDailyCheckCounterTables() {
 			if err := db.Exec("DROP TABLE IF EXISTS " + table).Error; err != nil {
 				return err

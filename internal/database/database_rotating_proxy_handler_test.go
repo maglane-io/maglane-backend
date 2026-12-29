@@ -15,9 +15,8 @@ import (
 	"maglane/internal/evidence"
 	"maglane/internal/platform/pg"
 	"maglane/internal/platform/schema"
-	"maglane/internal/security"
+	testdb "maglane/internal/testkit/db"
 
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -29,14 +28,9 @@ func setupRotatingProxyTestDB(t *testing.T) *gorm.DB {
 func setupRotatingProxyTestDBWithDSN(t *testing.T, dsn string) *gorm.DB {
 	t.Helper()
 
-	t.Setenv("PROXY_ENCRYPTION_KEY", "rotating-proxy-test-key")
-	security.ResetProxyCipherForTests()
+	testdb.UseProxyEncryptionKey(t)
 
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open test database: %v", err)
-	}
-
+	db := testdb.OpenUnmigratedSQLite(t, dsn, &gorm.Config{})
 	if err := db.Exec("PRAGMA busy_timeout = 5000").Error; err != nil {
 		t.Fatalf("set busy timeout: %v", err)
 	}
@@ -66,44 +60,11 @@ func setupRotatingProxyTestDBWithDSN(t *testing.T, dsn string) *gorm.DB {
 		t.Fatalf("auto migrate: %v", err)
 	}
 
+	previous := pg.DB
 	pg.DB = db
-
-	t.Cleanup(func() {
-		pg.DB = nil
-	})
+	t.Cleanup(func() { pg.DB = previous })
 
 	return db
-}
-
-func ensureTestConfigID(t testing.TB, db *gorm.DB, workspaceID uint, key string) int32 {
-	t.Helper()
-	if workspaceID == 0 || key == "" {
-		return 0
-	}
-	ids, err := evidence.EnsureCheckerConfigIDs(db, []evidence.CheckerConfigKey{{WorkspaceID: workspaceID, ConfigKey: key}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ids[evidence.CheckerConfigKey{WorkspaceID: workspaceID, ConfigKey: key}]
-}
-
-func ensureTestWorkspaceConfigIDs(t testing.TB, db *gorm.DB, ws *domain.Workspace) {
-	t.Helper()
-	ws.CheckerHTTPConfigID = ensureTestConfigID(t, db, ws.ID, ws.CheckerHTTPKey)
-	ws.CheckerHTTPSConfigID = ensureTestConfigID(t, db, ws.ID, ws.CheckerHTTPSKey)
-	ws.CheckerSOCKS4ConfigID = ensureTestConfigID(t, db, ws.ID, ws.CheckerSOCKS4Key)
-	ws.CheckerSOCKS5ConfigID = ensureTestConfigID(t, db, ws.ID, ws.CheckerSOCKS5Key)
-	if ws.CheckerHTTPConfigID == 0 && ws.CheckerHTTPSConfigID == 0 && ws.CheckerSOCKS4ConfigID == 0 && ws.CheckerSOCKS5ConfigID == 0 {
-		return
-	}
-	if err := db.Model(&domain.Workspace{}).Where("id = ?", ws.ID).Updates(map[string]any{
-		"checker_http_config_id":   ws.CheckerHTTPConfigID,
-		"checker_https_config_id":  ws.CheckerHTTPSConfigID,
-		"checker_socks4_config_id": ws.CheckerSOCKS4ConfigID,
-		"checker_socks5_config_id": ws.CheckerSOCKS5ConfigID,
-	}).Error; err != nil {
-		t.Fatal(err)
-	}
 }
 
 func createTestProxyStatistics(t testing.TB, db *gorm.DB, rows []domain.ProxyStatistic) {
@@ -204,7 +165,7 @@ func TestCreateRotatingProxy_AllowsDistinctListenProtocol(t *testing.T) {
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	createTestWorkspaceForUser(t, db, user)
+	testdb.CreateWorkspaceForUser(t, db, user)
 
 	httpProto := domain.Protocol{Name: "http"}
 	socksProto := domain.Protocol{Name: "socks5"}
@@ -302,7 +263,7 @@ func TestCreateRotatingProxy_ListensOnProtocolWithoutUserFlag(t *testing.T) {
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	createTestWorkspaceForUser(t, db, user)
+	testdb.CreateWorkspaceForUser(t, db, user)
 
 	httpProto := domain.Protocol{Name: "http"}
 	socksProto := domain.Protocol{Name: "socks5"}
@@ -378,7 +339,7 @@ func TestCreateRotatingProxy_UptimeFilterValidation(t *testing.T) {
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	createTestWorkspaceForUser(t, db, user)
+	testdb.CreateWorkspaceForUser(t, db, user)
 
 	protocol := domain.Protocol{Name: "http"}
 	if err := db.Create(&protocol).Error; err != nil {
@@ -392,10 +353,10 @@ func TestCreateRotatingProxy_UptimeFilterValidation(t *testing.T) {
 		wantErr error
 	}{
 		{name: "missing percentage", tp: "min", pct: nil, wantErr: ErrRotatingProxyUptimeValueMissing},
-		{name: "missing type", tp: "", pct: float64Ptr(80), wantErr: ErrRotatingProxyUptimeTypeMissing},
-		{name: "invalid type", tp: "avg", pct: float64Ptr(80), wantErr: ErrRotatingProxyUptimeTypeInvalid},
-		{name: "above max", tp: "max", pct: float64Ptr(120), wantErr: ErrRotatingProxyUptimeOutOfRange},
-		{name: "below min", tp: "min", pct: float64Ptr(-1), wantErr: ErrRotatingProxyUptimeOutOfRange},
+		{name: "missing type", tp: "", pct: new(80.0), wantErr: ErrRotatingProxyUptimeTypeMissing},
+		{name: "invalid type", tp: "avg", pct: new(80.0), wantErr: ErrRotatingProxyUptimeTypeInvalid},
+		{name: "above max", tp: "max", pct: new(120.0), wantErr: ErrRotatingProxyUptimeOutOfRange},
+		{name: "below min", tp: "min", pct: new(-1.0), wantErr: ErrRotatingProxyUptimeOutOfRange},
 	}
 
 	for idx, tc := range cases {
@@ -415,7 +376,7 @@ func TestCreateRotatingProxy_UptimeFilterValidation(t *testing.T) {
 		Name:             "valid-uptime-filter",
 		Protocol:         "http",
 		UptimeFilterType: "min",
-		UptimePercentage: float64Ptr(80.04),
+		UptimePercentage: new(80.04),
 	})
 	if err != nil {
 		t.Fatalf("create rotating proxy with valid uptime filter: %v", err)
@@ -428,29 +389,49 @@ func TestCreateRotatingProxy_UptimeFilterValidation(t *testing.T) {
 	}
 }
 
-func TestGetNextRotatingProxy_RotatesAcrossAliveProxies(t *testing.T) {
-	db := setupRotatingProxyTestDB(t)
-
+func seedRotation(t *testing.T, db *gorm.DB, email, judgeURL string, https bool) (domain.User, domain.Protocol, domain.Judge) {
+	t.Helper()
 	user := domain.User{
-		Email:         "rotator@example.com",
+		Email:         email,
 		Password:      "password123",
 		HTTPProtocol:  true,
-		HTTPSProtocol: true,
+		HTTPSProtocol: https,
 	}
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	createTestWorkspaceForUser(t, db, user)
+	testdb.CreateWorkspaceForUser(t, db, user)
 
 	protocol := domain.Protocol{Name: "http"}
 	if err := db.Create(&protocol).Error; err != nil {
 		t.Fatalf("create protocol: %v", err)
 	}
 
-	judge := domain.Judge{FullString: "http://judge.example.com"}
+	judge := domain.Judge{FullString: judgeURL}
 	if err := db.Create(&judge).Error; err != nil {
 		t.Fatalf("create judge: %v", err)
 	}
+
+	return user, protocol, judge
+}
+
+func assertRotation(t *testing.T, rotator domain.RotatingProxy, want ...uint64) {
+	t.Helper()
+	for i, id := range want {
+		got, err := GetNextRotatingProxy(rotator.WorkspaceID, rotator.ID)
+		if err != nil {
+			t.Fatalf("%s rotation %d: %v", rotator.Name, i+1, err)
+		}
+		if got.ProxyID != id {
+			t.Fatalf("%s rotation %d = %d, want %d", rotator.Name, i+1, got.ProxyID, id)
+		}
+	}
+}
+
+func TestGetNextRotatingProxy_RotatesAcrossAliveProxies(t *testing.T) {
+	db := setupRotatingProxyTestDB(t)
+
+	user, protocol, judge := seedRotation(t, db, "rotator@example.com", "http://judge.example.com", true)
 
 	proxies := []domain.Proxy{
 		{
@@ -557,26 +538,7 @@ func TestGetNextRotatingProxy_RotatesAcrossAliveProxies(t *testing.T) {
 func TestGetNextRotatingProxy_NoAliveProxies(t *testing.T) {
 	db := setupRotatingProxyTestDB(t)
 
-	user := domain.User{
-		Email:         "noalive@example.com",
-		Password:      "password123",
-		HTTPProtocol:  true,
-		HTTPSProtocol: true,
-	}
-	if err := db.Create(&user).Error; err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	createTestWorkspaceForUser(t, db, user)
-
-	protocol := domain.Protocol{Name: "http"}
-	if err := db.Create(&protocol).Error; err != nil {
-		t.Fatalf("create protocol: %v", err)
-	}
-
-	judge := domain.Judge{FullString: "http://judge.example.com"}
-	if err := db.Create(&judge).Error; err != nil {
-		t.Fatalf("create judge: %v", err)
-	}
+	user, protocol, judge := seedRotation(t, db, "noalive@example.com", "http://judge.example.com", true)
 
 	proxy := domain.Proxy{
 		IP:            "10.0.0.3",
@@ -627,25 +589,7 @@ func TestGetNextRotatingProxy_NoAliveProxies(t *testing.T) {
 func TestGetNextRotatingProxy_ReputationFilterApplied(t *testing.T) {
 	db := setupRotatingProxyTestDB(t)
 
-	user := domain.User{
-		Email:        "reputation@example.com",
-		Password:     "password123",
-		HTTPProtocol: true,
-	}
-	if err := db.Create(&user).Error; err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	createTestWorkspaceForUser(t, db, user)
-
-	protocol := domain.Protocol{Name: "http"}
-	if err := db.Create(&protocol).Error; err != nil {
-		t.Fatalf("create protocol: %v", err)
-	}
-
-	judge := domain.Judge{FullString: "http://judge.example.com"}
-	if err := db.Create(&judge).Error; err != nil {
-		t.Fatalf("create judge: %v", err)
-	}
+	user, protocol, judge := seedRotation(t, db, "reputation@example.com", "http://judge.example.com", false)
 
 	proxies := []domain.Proxy{
 		{IP: "10.0.0.10", Port: 9000, Country: "AA", EstimatedType: "residential"},
@@ -700,53 +644,13 @@ func TestGetNextRotatingProxy_ReputationFilterApplied(t *testing.T) {
 		t.Fatalf("create rotating proxy: %v", err)
 	}
 
-	first, err := GetNextRotatingProxy(user.ID, rotator.ID)
-	if err != nil {
-		t.Fatalf("first rotation: %v", err)
-	}
-	if first.ProxyID != proxies[0].ID {
-		t.Fatalf("first proxy id = %d, want %d", first.ProxyID, proxies[0].ID)
-	}
-
-	second, err := GetNextRotatingProxy(user.ID, rotator.ID)
-	if err != nil {
-		t.Fatalf("second rotation: %v", err)
-	}
-	if second.ProxyID != proxies[1].ID {
-		t.Fatalf("second proxy id = %d, want %d", second.ProxyID, proxies[1].ID)
-	}
-
-	third, err := GetNextRotatingProxy(user.ID, rotator.ID)
-	if err != nil {
-		t.Fatalf("third rotation: %v", err)
-	}
-	if third.ProxyID != proxies[0].ID {
-		t.Fatalf("third proxy id = %d, want %d", third.ProxyID, proxies[0].ID)
-	}
+	assertRotation(t, rotator, proxies[0].ID, proxies[1].ID, proxies[0].ID)
 }
 
 func TestGetNextRotatingProxy_UptimeFilterApplied(t *testing.T) {
 	db := setupRotatingProxyTestDB(t)
 
-	user := domain.User{
-		Email:        "uptime-filter@example.com",
-		Password:     "password123",
-		HTTPProtocol: true,
-	}
-	if err := db.Create(&user).Error; err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	createTestWorkspaceForUser(t, db, user)
-
-	protocol := domain.Protocol{Name: "http"}
-	if err := db.Create(&protocol).Error; err != nil {
-		t.Fatalf("create protocol: %v", err)
-	}
-
-	judge := domain.Judge{FullString: "http://judge-uptime.example.com"}
-	if err := db.Create(&judge).Error; err != nil {
-		t.Fatalf("create judge: %v", err)
-	}
+	user, protocol, judge := seedRotation(t, db, "uptime-filter@example.com", "http://judge-uptime.example.com", false)
 
 	proxies := []domain.Proxy{
 		{IP: "10.0.2.10", Port: 9100, Country: "AA", EstimatedType: "residential"}, // 80%
@@ -796,35 +700,13 @@ func TestGetNextRotatingProxy_UptimeFilterApplied(t *testing.T) {
 		ProtocolID:       protocol.ID,
 		ListenPort:       10900,
 		UptimeFilterType: "min",
-		UptimePercentage: float64Ptr(80),
+		UptimePercentage: new(80.0),
 	}
 	if err := db.Create(&rotatorMin).Error; err != nil {
 		t.Fatalf("create min-uptime rotating proxy: %v", err)
 	}
 
-	minFirst, err := GetNextRotatingProxy(user.ID, rotatorMin.ID)
-	if err != nil {
-		t.Fatalf("min filter first rotation: %v", err)
-	}
-	if minFirst.ProxyID != proxies[0].ID {
-		t.Fatalf("min filter first proxy id = %d, want %d", minFirst.ProxyID, proxies[0].ID)
-	}
-
-	minSecond, err := GetNextRotatingProxy(user.ID, rotatorMin.ID)
-	if err != nil {
-		t.Fatalf("min filter second rotation: %v", err)
-	}
-	if minSecond.ProxyID != proxies[2].ID {
-		t.Fatalf("min filter second proxy id = %d, want %d", minSecond.ProxyID, proxies[2].ID)
-	}
-
-	minThird, err := GetNextRotatingProxy(user.ID, rotatorMin.ID)
-	if err != nil {
-		t.Fatalf("min filter third rotation: %v", err)
-	}
-	if minThird.ProxyID != proxies[0].ID {
-		t.Fatalf("min filter third proxy id = %d, want %d", minThird.ProxyID, proxies[0].ID)
-	}
+	assertRotation(t, rotatorMin, proxies[0].ID, proxies[2].ID, proxies[0].ID)
 
 	rotatorMax := domain.RotatingProxy{
 		WorkspaceID:      user.ID,
@@ -832,27 +714,13 @@ func TestGetNextRotatingProxy_UptimeFilterApplied(t *testing.T) {
 		ProtocolID:       protocol.ID,
 		ListenPort:       10901,
 		UptimeFilterType: "max",
-		UptimePercentage: float64Ptr(50),
+		UptimePercentage: new(50.0),
 	}
 	if err := db.Create(&rotatorMax).Error; err != nil {
 		t.Fatalf("create max-uptime rotating proxy: %v", err)
 	}
 
-	maxFirst, err := GetNextRotatingProxy(user.ID, rotatorMax.ID)
-	if err != nil {
-		t.Fatalf("max filter first rotation: %v", err)
-	}
-	if maxFirst.ProxyID != proxies[1].ID {
-		t.Fatalf("max filter first proxy id = %d, want %d", maxFirst.ProxyID, proxies[1].ID)
-	}
-
-	maxSecond, err := GetNextRotatingProxy(user.ID, rotatorMax.ID)
-	if err != nil {
-		t.Fatalf("max filter second rotation: %v", err)
-	}
-	if maxSecond.ProxyID != proxies[1].ID {
-		t.Fatalf("max filter second proxy id = %d, want %d", maxSecond.ProxyID, proxies[1].ID)
-	}
+	assertRotation(t, rotatorMax, proxies[1].ID, proxies[1].ID)
 }
 
 func TestGetNextRotatingProxy_ConcurrentStress(t *testing.T) {
@@ -863,26 +731,7 @@ func TestGetNextRotatingProxy_ConcurrentStress(t *testing.T) {
 	)
 	db := setupRotatingProxyTestDBWithDSN(t, dsn)
 
-	user := domain.User{
-		Email:         "stress@example.com",
-		Password:      "password123",
-		HTTPProtocol:  true,
-		HTTPSProtocol: true,
-	}
-	if err := db.Create(&user).Error; err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	createTestWorkspaceForUser(t, db, user)
-
-	protocol := domain.Protocol{Name: "http"}
-	if err := db.Create(&protocol).Error; err != nil {
-		t.Fatalf("create protocol: %v", err)
-	}
-
-	judge := domain.Judge{FullString: "http://judge.example.com"}
-	if err := db.Create(&judge).Error; err != nil {
-		t.Fatalf("create judge: %v", err)
-	}
+	user, protocol, judge := seedRotation(t, db, "stress@example.com", "http://judge.example.com", true)
 
 	const proxyCount = 50
 	proxies := make([]domain.Proxy, proxyCount)
@@ -1027,8 +876,4 @@ func isSQLiteLocked(err error) bool {
 	}
 	message := err.Error()
 	return strings.Contains(message, "database is locked") || strings.Contains(message, "database table is locked")
-}
-
-func float64Ptr(value float64) *float64 {
-	return new(value)
 }

@@ -295,14 +295,6 @@ func Uniform(checkInterval, scrapeInterval time.Duration) *Snapshot {
 	}
 }
 
-// Len reports the number of workspaces in the snapshot.
-func (s *Snapshot) Len() int {
-	if s == nil {
-		return 0
-	}
-	return len(s.paces)
-}
-
 // Loader reads every workspace's allowance and current-period usage.
 type Loader func(ctx context.Context, now time.Time) ([]Allowance, error)
 

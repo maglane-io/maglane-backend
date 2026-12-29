@@ -19,48 +19,13 @@ const (
 )
 
 func StartPasswordResetCleanupRoutine(ctx context.Context) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
 	err := support.RunWithLeader(ctx, passwordResetCleanupLockKey, support.DefaultLeadershipTTL, func(leaderCtx context.Context) {
-		runPasswordResetCleanupLoop(leaderCtx)
+		interval := cleanupInterval(envPasswordResetCleanupInterval, envPasswordResetCleanupIntervalMinutes, defaultPasswordResetCleanupMinutes)
+		support.RunPeriodic(leaderCtx, interval, runPasswordResetCleanup)
 	})
 	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Error("Password reset cleanup routine stopped", "error", err)
 	}
-}
-
-func runPasswordResetCleanupLoop(ctx context.Context) {
-	interval := resolvePasswordResetCleanupInterval()
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	runPasswordResetCleanup(ctx)
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			runPasswordResetCleanup(ctx)
-		}
-	}
-}
-
-func resolvePasswordResetCleanupInterval() time.Duration {
-	if raw := support.GetEnv(envPasswordResetCleanupInterval, ""); raw != "" {
-		if parsed, err := time.ParseDuration(raw); err == nil && parsed > 0 {
-			return parsed
-		}
-		log.Warn("Invalid PASSWORD_RESET_CLEANUP_INTERVAL value, falling back to minutes env", "value", raw)
-	}
-
-	minutes := support.GetEnvInt(envPasswordResetCleanupIntervalMinutes, defaultPasswordResetCleanupMinutes)
-	if minutes <= 0 {
-		minutes = defaultPasswordResetCleanupMinutes
-	}
-	return time.Duration(minutes) * time.Minute
 }
 
 func runPasswordResetCleanup(ctx context.Context) {

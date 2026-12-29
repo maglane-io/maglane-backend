@@ -228,10 +228,7 @@ func newDashboardViewType(reputationType, countryType, judgeType, recentType, fa
 				Description: "The most recently checked routes, alive first. Outdated while healthOutdated; null before any health is built.",
 				Args:        gql.FieldConfigArgument{"limit": &gql.ArgumentConfig{Type: gql.Int}},
 				Resolve: func(p gql.ResolveParams) (interface{}, error) {
-					limit := defaultRecentProxyChecksLimit
-					if raw, ok := p.Args["limit"].(int); ok && raw > 0 {
-						limit = clampPositiveLimit(raw, maxRecentProxyChecksLimit)
-					}
+					limit := dashboardLimit(p.Args, defaultRecentProxyChecksLimit, maxRecentProxyChecksLimit)
 					entries := p.Source.(dashboard.View).RecentProxyChecks(limit)
 					if entries == nil {
 						return nil, nil
@@ -244,10 +241,7 @@ func newDashboardViewType(reputationType, countryType, judgeType, recentType, fa
 				Description: "Alive routes by their best response time under the current checker settings, or under earlier ones while healthOutdated; null before any health is built.",
 				Args:        gql.FieldConfigArgument{"limit": &gql.ArgumentConfig{Type: gql.Int}},
 				Resolve: func(p gql.ResolveParams) (interface{}, error) {
-					limit := defaultFastestAliveProxyLimit
-					if raw, ok := p.Args["limit"].(int); ok && raw > 0 {
-						limit = clampPositiveLimit(raw, maxFastestAliveProxyLimit)
-					}
+					limit := dashboardLimit(p.Args, defaultFastestAliveProxyLimit, maxFastestAliveProxyLimit)
 					entries := p.Source.(dashboard.View).FastestAliveProxies(limit)
 					if entries == nil {
 						return nil, nil

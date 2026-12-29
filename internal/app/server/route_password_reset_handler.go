@@ -37,11 +37,7 @@ var (
 	queueEmailFn              = func(kind, toAddress, subject, body string) error {
 		return mail.EnqueueEmailOutbox(kind, toAddress, subject, body, resolveEmailOutboxMaxAttempts())
 	}
-	getUserByEmailFn         = account.GetUserByEmail
-	createPasswordResetToken = account.CreatePasswordResetToken
-	deleteResetTokensForUser = account.DeletePasswordResetTokensForUser
-	resolveResetTokenEmailFn = lookupPasswordResetTokenEmail
-	nowFn                    = time.Now
+	nowFn = time.Now
 )
 
 func forgotPassword(w http.ResponseWriter, r *http.Request) {
@@ -70,7 +66,7 @@ func forgotPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	recordForgotPasswordAttempt(email)
 
-	user, err := getUserByEmailFn(email)
+	user, err := account.GetUserByEmail(email)
 	if err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			log.Error("failed to look up user for password reset", "error", err)
@@ -88,7 +84,7 @@ func forgotPassword(w http.ResponseWriter, r *http.Request) {
 
 	tokenHash := hashPasswordResetToken(token)
 	expiresAt := nowFn().UTC().Add(resetCfg.TokenTTL)
-	if err := createPasswordResetToken(user.ID, tokenHash, expiresAt); err != nil {
+	if err := account.CreatePasswordResetToken(user.ID, tokenHash, expiresAt); err != nil {
 		log.Error("failed to store password reset token", "user_id", user.ID, "error", err)
 		writeJSON(w, http.StatusOK, map[string]string{"message": forgotPasswordSuccessMessage})
 		return
@@ -104,7 +100,7 @@ func forgotPassword(w http.ResponseWriter, r *http.Request) {
 	subject, body := renderPasswordResetEmail(emailCfg, resetURL, expiresAt)
 	if err := queueEmailFn("password_reset", user.Email, subject, body); err != nil {
 		log.Error("failed to queue password reset email", "user_id", user.ID, "error", err)
-		if cleanupErr := deleteResetTokensForUser(nil, user.ID); cleanupErr != nil {
+		if cleanupErr := account.DeletePasswordResetTokensForUser(nil, user.ID); cleanupErr != nil {
 			log.Error("failed to clean up password reset token after enqueue failure", "user_id", user.ID, "error", cleanupErr)
 		}
 		writeError(w, "Password recovery is temporarily unavailable", http.StatusServiceUnavailable)
@@ -126,7 +122,7 @@ func resetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if resolvedEmail, err := resolveResetTokenEmailFn(token); err == nil && resolvedEmail != "" {
+	if resolvedEmail, err := lookupPasswordResetTokenEmail(token); err == nil && resolvedEmail != "" {
 		if blocked, retryAfter := resetPasswordEmailBlocked(resolvedEmail); blocked {
 			setRetryAfterHeader(w, retryAfter)
 			recordRateLimitBlockMetric("reset_password_email")
@@ -335,11 +331,7 @@ func escapeEmailHTML(value string) string {
 }
 
 func resolveEmailOutboxMaxAttempts() int {
-	attempts := support.GetEnvInt("EMAIL_MAX_ATTEMPTS", defaultEmailOutboxMaxAttempts)
-	if attempts <= 0 {
-		return defaultEmailOutboxMaxAttempts
-	}
-	return attempts
+	return resolvePositiveEnvInt("EMAIL_MAX_ATTEMPTS", defaultEmailOutboxMaxAttempts)
 }
 
 func lookupPasswordResetTokenEmail(rawToken string) (string, error) {

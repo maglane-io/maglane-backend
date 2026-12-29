@@ -3,15 +3,17 @@ package dashboard
 import (
 	"context"
 	"encoding/json"
-	"maglane/internal/api/dto"
-	"maglane/internal/evidence"
 	"reflect"
 	"testing"
+
+	"maglane/internal/api/dto"
+	"maglane/internal/evidence"
+	testdb "maglane/internal/testkit/db"
 )
 
 func TestDashboardScopedReadsPreserveFastestAndJudgeResultsPostgres(t *testing.T) {
 	db := setupProxyIngestionPostgresTest(t)
-	workspaces := seedCurrentLatestReadTest(t, db)
+	workspaces := testdb.SeedLatestEvidence(t, db)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	db = db.WithContext(ctx)

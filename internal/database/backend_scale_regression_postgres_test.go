@@ -8,12 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"gorm.io/gorm"
 	"maglane/internal/api/dto"
 	"maglane/internal/domain"
 	"maglane/internal/evidence"
 	"maglane/internal/platform/pg"
 	testdb "maglane/internal/testkit/db"
+
+	"gorm.io/gorm"
 )
 
 func TestWorkspaceCheckUsageInventoryScalePostgres(t *testing.T) {
@@ -49,29 +50,8 @@ func TestWorkspaceCheckUsageInventoryScalePostgres(t *testing.T) {
 		if err := db.Raw(`EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) SELECT workspace_id,COUNT(*) FROM user_proxies WHERE workspace_id IN (?) AND state='active' GROUP BY workspace_id`, a.ID).Row().Scan(&encoded); err != nil {
 			t.Fatal(err)
 		}
-		var plan []struct {
-			Plan          map[string]any
-			ExecutionTime float64 `json:"Execution Time"`
-		}
-		if err := json.Unmarshal([]byte(encoded), &plan); err != nil {
-			t.Fatal(err)
-		}
-		var scanned float64
-		var visit func(map[string]any)
-		visit = func(node map[string]any) {
-			if node["Relation Name"] == "user_proxies" {
-				rows, _ := node["Actual Rows"].(float64)
-				loops, _ := node["Actual Loops"].(float64)
-				scanned += rows * loops
-			}
-			if children, ok := node["Plans"].([]any); ok {
-				for _, child := range children {
-					visit(child.(map[string]any))
-				}
-			}
-		}
-		visit(plan[0].Plan)
-		t.Logf("active_routes=%d fixed_batch=1000 median_usage_write=%s count_query_ms=%.3f rows_scanned=%.0f", target, samples[2], plan[0].ExecutionTime, scanned)
+		executionTime, scanned := measureRelationScan(t, encoded, "user_proxies")
+		t.Logf("active_routes=%d fixed_batch=1000 median_usage_write=%s count_query_ms=%.3f rows_scanned=%.0f", target, samples[2], executionTime, scanned)
 	}
 }
 
@@ -131,7 +111,7 @@ func TestRotatorUptimeScopesHistoryPostgres(t *testing.T) {
 	if err := db.Exec(`INSERT INTO user_proxies (workspace_id,proxy_id,state) VALUES (?,2,'active')`, b.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	unrelatedID := ensureTestConfigID(t, db, b.ID, "unrelated")
+	unrelatedID := testdb.EnsureConfigID(t, db, b.ID, "unrelated")
 	if err := db.Exec(`INSERT INTO proxy_statistics (alive,attempt,response_time,transport_protocol,check_timeout,check_retries,evidence_id,protocol_id,proxy_id,judge_id,created_at) SELECT TRUE,0,50,'tcp',1000,0,?,1,2,?,CURRENT_TIMESTAMP FROM generate_series(1,200000) n`, unrelatedID, j.ID).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -147,29 +127,8 @@ func TestRotatorUptimeScopesHistoryPostgres(t *testing.T) {
 	if err := db.Raw("EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) " + sql).Row().Scan(&encoded); err != nil {
 		t.Fatal(err)
 	}
-	var plan []struct {
-		Plan          map[string]any
-		ExecutionTime float64 `json:"Execution Time"`
-	}
-	if err := json.Unmarshal([]byte(encoded), &plan); err != nil {
-		t.Fatal(err)
-	}
-	var scanned float64
-	var visit func(map[string]any)
-	visit = func(node map[string]any) {
-		if node["Relation Name"] == "proxy_statistics" {
-			rows, _ := node["Actual Rows"].(float64)
-			loops, _ := node["Actual Loops"].(float64)
-			scanned += rows * loops
-		}
-		if children, ok := node["Plans"].([]any); ok {
-			for _, child := range children {
-				visit(child.(map[string]any))
-			}
-		}
-	}
-	visit(plan[0].Plan)
-	t.Logf("target_workspace_routes=1 unrelated_history_rows=200000 history_rows_scanned=%.0f execution_ms=%.3f", scanned, plan[0].ExecutionTime)
+	executionTime, scanned := measureRelationScan(t, encoded, "proxy_statistics")
+	t.Logf("target_workspace_routes=1 unrelated_history_rows=200000 history_rows_scanned=%.0f execution_ms=%.3f", scanned, executionTime)
 	if scanned > 1 {
 		t.Fatal("uptime read unrelated route history", scanned)
 	}
@@ -177,4 +136,21 @@ func TestRotatorUptimeScopesHistoryPostgres(t *testing.T) {
 	if err != nil || candidate.ID != p.ID {
 		t.Fatalf("candidate=%+v error=%v", candidate, err)
 	}
+}
+
+func measureRelationScan(t *testing.T, encoded, relation string) (executionMS, rowsScanned float64) {
+	t.Helper()
+	var plan []struct {
+		Plan          map[string]any
+		ExecutionTime float64 `json:"Execution Time"`
+	}
+	if err := json.Unmarshal([]byte(encoded), &plan); err != nil {
+		t.Fatal(err)
+	}
+	testdb.VisitPlan(plan[0].Plan, func(node map[string]any) {
+		if node["Relation Name"] == relation {
+			rowsScanned += node["Actual Rows"].(float64) * node["Actual Loops"].(float64)
+		}
+	})
+	return plan[0].ExecutionTime, rowsScanned
 }

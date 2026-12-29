@@ -26,7 +26,7 @@ func TestSnapshotAliveCountsDenseOwnershipPostgres(t *testing.T) {
 		if err := db.Create(&w).Error; err != nil {
 			t.Fatal(err)
 		}
-		ensureTestWorkspaceConfigIDs(t, db, &w)
+		testdb.EnsureWorkspaceConfigIDs(t, db, &w)
 		ids[i] = w.ID
 	}
 	for _, statement := range []struct {

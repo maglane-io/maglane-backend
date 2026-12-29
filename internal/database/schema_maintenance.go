@@ -13,7 +13,7 @@ import (
 // MaintainProxyStatisticsPartitions runs for an already partitioned schema,
 // including installations that disable application schema migrations.
 func MaintainProxyStatisticsPartitions(ctx context.Context, now time.Time) error {
-	if pg.DB == nil || !pg.IsPostgresDialector(pg.DB) {
+	if pg.DB == nil || !pg.IsPostgresDialect(pg.DB) {
 		return nil
 	}
 	db := pg.DB.WithContext(ctx)
@@ -49,7 +49,7 @@ func DropProxyStatisticsPartitionsOlderThan(ctx context.Context, olderThan time.
 	if ctx != nil {
 		db = db.WithContext(ctx)
 	}
-	if !pg.IsPostgresDialector(db) {
+	if !pg.IsPostgresDialect(db) {
 		return 0, nil
 	}
 

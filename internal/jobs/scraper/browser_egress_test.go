@@ -33,7 +33,7 @@ func TestBrowserEgressSeparatesNetworkFailuresFromPolicyDenials(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var rejected error
-			proxy, err := startBrowserEgressProxy(context.Background(), func(err error) { rejected = err })
+			proxy, err := startBrowserEgressProxyWithPolicy(context.Background(), func(err error) { rejected = err }, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -59,7 +59,7 @@ func TestBrowserEgressCONNECTFailureDoesNotRejectScrape(t *testing.T) {
 	}
 	address := listener.Addr().String()
 	listener.Close()
-	proxy, err := startBrowserEgressProxy(context.Background(), func(err error) { t.Errorf("network failure rejected scrape: %v", err) })
+	proxy, err := startBrowserEgressProxyWithPolicy(context.Background(), func(err error) { t.Errorf("network failure rejected scrape: %v", err) }, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestBrowserEgressRejectsPrivateHTTPAndCONNECTBeforeDial(t *testing.T) {
 	defer target.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	proxy, err := startBrowserEgressProxy(ctx, func(error) { denials.Add(1) })
+	proxy, err := startBrowserEgressProxyWithPolicy(ctx, func(error) { denials.Add(1) }, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestBrowserEgressCloseStopsEstablishedCONNECT(t *testing.T) {
 		var data [1]byte
 		_, _ = conn.Read(data[:])
 	}()
-	proxy, err := startBrowserEgressProxy(context.Background(), func(err error) { t.Error(err) })
+	proxy, err := startBrowserEgressProxyWithPolicy(context.Background(), func(err error) { t.Error(err) }, false)
 	if err != nil {
 		t.Fatal(err)
 	}

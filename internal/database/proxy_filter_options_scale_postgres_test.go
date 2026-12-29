@@ -4,12 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	testdb "maglane/internal/testkit/db"
 
 	"gorm.io/gorm"
 )
@@ -86,21 +87,14 @@ UNION SELECT 'anonymity',anonymity_level FROM combinations ORDER BY kind,value`
 		t.Fatal(err)
 	}
 	var rowsVisited float64
-	var visit func(map[string]any)
-	visit = func(node map[string]any) {
+	testdb.VisitPlan(documents[0]["Plan"].(map[string]any), func(node map[string]any) {
 		if node["Relation Name"] == "filter_option_scale" {
 			if node["Node Type"] == "Seq Scan" {
 				t.Fatal("successor query scanned the option heap", plan)
 			}
 			rowsVisited += node["Actual Rows"].(float64) * node["Actual Loops"].(float64)
 		}
-		if children, ok := node["Plans"].([]any); ok {
-			for _, child := range children {
-				visit(child.(map[string]any))
-			}
-		}
-	}
-	visit(documents[0]["Plan"].(map[string]any))
+	})
 	if rowsVisited > float64(2*len(expected)+6) {
 		t.Fatalf("successor seeks visited %.0f rows for %d distinct values", rowsVisited, len(expected))
 	}
@@ -114,7 +108,7 @@ WHERE i.indrelid='filter_option_scale'::regclass ORDER BY c.relname`).Scan(&inde
 		t.Fatal(err)
 	}
 	data, _ := json.MarshalIndent(indexes, "", "  ")
-	writeProxyReadEvidence(t, "filter-index-sizes.json", data)
+	testdb.WriteProxyReadEvidence(t, "filter-index-sizes.json", data)
 	t.Logf("filter fixture routes=%d owners=8 indexes=%s", routes, data)
 }
 
@@ -136,23 +130,9 @@ func measureFilterOptions(t *testing.T, db *gorm.DB, name, query string, routes 
 	if err := db.Raw("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query).Row().Scan(&plan); err != nil {
 		t.Fatal(err)
 	}
-	writeProxyReadEvidence(t, name+"-plan.json", []byte(plan))
+	testdb.WriteProxyReadEvidence(t, name+"-plan.json", []byte(plan))
 	data, _ := json.MarshalIndent(map[string]any{"routes_per_workspace": routes, "owners": 8, "query": query, "latencies_ms": latencies, "values": expected}, "", "  ")
-	writeProxyReadEvidence(t, name+"-latency.json", data)
+	testdb.WriteProxyReadEvidence(t, name+"-latency.json", data)
 	t.Logf("%s routes=%d owners=8 ten_reads_ms=%v", name, routes, latencies)
 	return plan
-}
-
-func writeProxyReadEvidence(t testing.TB, name string, data []byte) {
-	t.Helper()
-	dir := os.Getenv("MAGLANE_TEST_PROXY_READ_EVIDENCE_DIR")
-	if dir == "" {
-		return
-	}
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, name), append(data, '\n'), 0644); err != nil {
-		t.Fatal(err)
-	}
 }

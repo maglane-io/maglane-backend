@@ -46,7 +46,7 @@ WHERE id IN (
 )
 `
 	skipLocked := ""
-	if retentionSupportsSkipLocked(db) {
+	if pg.IsPostgresDialect(db) {
 		skipLocked = "FOR UPDATE SKIP LOCKED"
 	}
 

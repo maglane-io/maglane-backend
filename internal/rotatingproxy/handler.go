@@ -39,8 +39,6 @@ const (
 
 var (
 	getNextRotatingProxyFunc   = database.GetNextRotatingProxy
-	dialUpstreamFunc           = dialUpstream
-	performUpstreamConnectFunc = performUpstreamConnect
 	connectThroughUpstreamFunc = connectThroughUpstream
 	recordManagedTrafficFunc   = jobruntime.AddWorkspaceManagedTraffic
 	maxRequestBodyBytes        = loadMaxRequestBodyBytes()
@@ -111,7 +109,6 @@ func (h *socksProxyHandler) handleSocks5(conn net.Conn) {
 
 	if err := writeSocks5Success(conn, upstreamConn.LocalAddr()); err != nil {
 		attempt.Finish(rotatortraffic.Cancelled)
-		_ = upstreamConn.Close()
 		return
 	}
 
@@ -140,28 +137,10 @@ func (h *socksProxyHandler) performSocks5Handshake(conn net.Conn) (string, error
 	}
 
 	selected := byte(0xff)
-	if h.rotator.AuthRequired {
-		for _, method := range methods {
-			if method == 0x02 {
-				selected = 0x02
-				break
-			}
-		}
-	} else {
-		for _, method := range methods {
-			if method == 0x00 {
-				selected = 0x00
-				break
-			}
-		}
-		if selected == 0xff {
-			for _, method := range methods {
-				if method == 0x02 {
-					selected = 0x02
-					break
-				}
-			}
-		}
+	if !h.rotator.AuthRequired && bytes.IndexByte(methods, 0x00) >= 0 {
+		selected = 0x00
+	} else if bytes.IndexByte(methods, 0x02) >= 0 {
+		selected = 0x02
 	}
 
 	if selected == 0xff {
@@ -179,12 +158,7 @@ func (h *socksProxyHandler) performSocks5Handshake(conn net.Conn) (string, error
 		}
 	}
 
-	target, err := readSocks5Target(conn)
-	if err != nil {
-		return "", err
-	}
-
-	return target, nil
+	return readSocks5Target(conn)
 }
 
 func (h *socksProxyHandler) verifySocks5Credentials(conn net.Conn) error {
@@ -232,7 +206,7 @@ func (h *socksProxyHandler) handleSocks4(conn net.Conn) {
 	}
 
 	if header[0] != 0x04 || header[1] != 0x01 {
-		_ = writeSocks4Response(conn, 0x5B, header[2:4], header[4:8])
+		_ = writeSocks4Response(conn, 0x5B, header[2:8])
 		return
 	}
 
@@ -241,7 +215,7 @@ func (h *socksProxyHandler) handleSocks4(conn net.Conn) {
 
 	userID, err := reader.ReadString('\x00')
 	if err != nil {
-		_ = writeSocks4Response(conn, 0x5B, dstPort, dstIP)
+		_ = writeSocks4Response(conn, 0x5B, header[2:8])
 		return
 	}
 	userID = strings.TrimSuffix(userID, "\x00")
@@ -250,7 +224,7 @@ func (h *socksProxyHandler) handleSocks4(conn net.Conn) {
 	if dstIP[0] == 0 && dstIP[1] == 0 && dstIP[2] == 0 && dstIP[3] != 0 {
 		domain, err := reader.ReadString('\x00')
 		if err != nil {
-			_ = writeSocks4Response(conn, 0x5B, dstPort, dstIP)
+			_ = writeSocks4Response(conn, 0x5B, header[2:8])
 			return
 		}
 		targetHost = strings.TrimSuffix(domain, "\x00")
@@ -262,7 +236,7 @@ func (h *socksProxyHandler) handleSocks4(conn net.Conn) {
 			expected = fmt.Sprintf("%s:%s", h.rotator.AuthUsername, h.rotator.AuthPassword)
 		}
 		if userID != expected {
-			_ = writeSocks4Response(conn, 0x5B, dstPort, dstIP)
+			_ = writeSocks4Response(conn, 0x5B, header[2:8])
 			return
 		}
 	}
@@ -274,19 +248,19 @@ func (h *socksProxyHandler) handleSocks4(conn net.Conn) {
 	next, err := getNextRotatingProxyFunc(h.rotator.WorkspaceID, h.rotator.ID)
 	if err != nil {
 		attempt.Finish(selectionOutcome(err))
-		_ = writeSocks4Response(conn, 0x5B, dstPort, dstIP)
+		_ = writeSocks4Response(conn, 0x5B, header[2:8])
 		return
 	}
 	if !supportedUpstream(next.Protocol) {
 		attempt.Finish(rotatortraffic.InternalFailed)
-		_ = writeSocks4Response(conn, 0x5B, dstPort, dstIP)
+		_ = writeSocks4Response(conn, 0x5B, header[2:8])
 		return
 	}
 
 	upstreamConn, err := connectForRotator(h.connections, target, next)
 	if err != nil {
 		attempt.Finish(tunnelOutcome(h.connections, err))
-		_ = writeSocks4Response(conn, 0x5B, dstPort, dstIP)
+		_ = writeSocks4Response(conn, 0x5B, header[2:8])
 		return
 	}
 	if !h.connections.add(upstreamConn, true) {
@@ -296,9 +270,8 @@ func (h *socksProxyHandler) handleSocks4(conn net.Conn) {
 	defer h.connections.remove(upstreamConn)
 	defer upstreamConn.Close()
 
-	if err := writeSocks4Response(conn, 0x5A, dstPort, dstIP); err != nil {
+	if err := writeSocks4Response(conn, 0x5A, header[2:8]); err != nil {
 		attempt.Finish(rotatortraffic.Cancelled)
-		_ = upstreamConn.Close()
 		return
 	}
 
@@ -568,41 +541,17 @@ func prepareUpstreamRequestBody(body io.ReadCloser, contentLength int64, limit i
 		return wrapRequestBodyWithLimit(body, limit), contentLength, nil
 	}
 
-	payload, err := readRequestBodyWithLimit(body, limit)
+	payload, err := io.ReadAll(io.LimitReader(body, int64(limit)+1))
 	if err != nil {
 		return nil, 0, err
 	}
-
+	if len(payload) > limit {
+		return nil, 0, errRequestBodyTooLarge
+	}
 	return io.NopCloser(bytes.NewReader(payload)), int64(len(payload)), nil
 }
 
-func readRequestBodyWithLimit(body io.Reader, limit int) ([]byte, error) {
-	if body == nil {
-		return nil, nil
-	}
-	if limit <= 0 {
-		return io.ReadAll(body)
-	}
-
-	limited := io.LimitReader(body, int64(limit)+1)
-	payload, err := io.ReadAll(limited)
-	if err != nil {
-		return nil, err
-	}
-	if len(payload) > limit {
-		return nil, errRequestBodyTooLarge
-	}
-
-	return payload, nil
-}
-
 func wrapRequestBodyWithLimit(body io.ReadCloser, limit int) io.ReadCloser {
-	if body == nil {
-		return nil
-	}
-	if limit <= 0 {
-		return body
-	}
 	return &requestBodyLimitReader{
 		body:      body,
 		remaining: int64(limit),
@@ -624,9 +573,6 @@ type requestBodyLimitReader struct {
 }
 
 func (r *requestBodyLimitReader) Read(p []byte) (int, error) {
-	if r.body == nil {
-		return 0, io.EOF
-	}
 	if len(p) == 0 {
 		return 0, nil
 	}
@@ -660,9 +606,6 @@ func (r *requestBodyLimitReader) Read(p []byte) (int, error) {
 }
 
 func (r *requestBodyLimitReader) Close() error {
-	if r.body == nil {
-		return nil
-	}
 	return r.body.Close()
 }
 
@@ -766,7 +709,6 @@ func (h *proxyHandler) handleConnect(w http.ResponseWriter, r *http.Request) {
 	applyConnDeadline(clientConn, handshakeTimeout)
 	if _, err := clientConn.Write([]byte(connectEstablishedResponse)); err != nil {
 		attempt.Finish(rotatortraffic.Cancelled)
-		_ = upConn.Close()
 		return
 	}
 
@@ -881,31 +823,19 @@ func performUpstreamConnect(conn net.Conn, targetHost string, next *dto.Rotating
 }
 
 func pipeConnections(left, right net.Conn) uint64 {
-	type result struct {
-		bytes int64
-		err   error
+	copied := make(chan int64, 2)
+	relay := func(dst, src net.Conn) {
+		n, _ := io.Copy(dst, src)
+		copied <- n
 	}
-	resultCh := make(chan result, 2)
+	go relay(left, right)
+	go relay(right, left)
 
-	go func() {
-		bytes, err := io.Copy(left, right)
-		resultCh <- result{bytes: bytes, err: err}
-	}()
-
-	go func() {
-		bytes, err := io.Copy(right, left)
-		resultCh <- result{bytes: bytes, err: err}
-	}()
-
-	first := <-resultCh
+	first := <-copied
 	_ = left.Close()
 	_ = right.Close()
-	second := <-resultCh
-	total := first.bytes + second.bytes
-	if total <= 0 {
-		return 0
-	}
-	return uint64(total)
+	second := <-copied
+	return uint64(max(0, first+second))
 }
 
 func dialProxyWithFallback(ctx context.Context, network, addr string, next *dto.RotatingProxyNext) (net.Conn, error) {
@@ -984,11 +914,7 @@ func writeSocks5Reply(conn net.Conn, rep byte) error {
 
 func writeSocks5Success(conn net.Conn, addr net.Addr) error {
 	if tcp, ok := addr.(*net.TCPAddr); ok && tcp != nil {
-		ip := tcp.IP
-		if ip == nil {
-			ip = net.IPv4zero
-		}
-		return writeSocks5BoundReply(conn, 0x00, ip, uint16(tcp.Port))
+		return writeSocks5BoundReply(conn, 0x00, tcp.IP, uint16(tcp.Port))
 	}
 	return writeSocks5BoundReply(conn, 0x00, net.IPv4zero, 0)
 }
@@ -1014,32 +940,20 @@ func writeSocks5BoundReply(conn net.Conn, rep byte, ip net.IP, port uint16) erro
 	return err
 }
 
-func writeSocks4Response(conn net.Conn, status byte, port []byte, ip []byte) error {
-	resp := []byte{0x00, status}
-
-	if len(port) != 2 {
-		port = []byte{0x00, 0x00}
-	}
-	if len(ip) != 4 {
-		ip = []byte{0x00, 0x00, 0x00, 0x00}
-	}
-
-	resp = append(resp, port...)
-	resp = append(resp, ip...)
-
-	_, err := conn.Write(resp)
+func writeSocks4Response(conn net.Conn, status byte, destination []byte) error {
+	_, err := conn.Write(append([]byte{0x00, status}, destination...))
 	return err
 }
 
 func connectThroughUpstream(target string, next *dto.RotatingProxyNext) (net.Conn, error) {
-	upConn, err := dialUpstreamFunc(next)
+	upConn, err := dialUpstream(next)
 	if err != nil {
 		return nil, err
 	}
 
 	switch strings.ToLower(next.Protocol) {
 	case "http", "https":
-		if err := performUpstreamConnectFunc(upConn, target, next); err != nil {
+		if err := performUpstreamConnect(upConn, target, next); err != nil {
 			_ = upConn.Close()
 			return nil, err
 		}

@@ -92,10 +92,6 @@ func PrivateNetworkEgressAllowed() bool {
 	return GetEnvBool(envAllowPrivateNetworkEgress, false)
 }
 
-func ValidateOutboundHTTPURL(raw string) (*url.URL, error) {
-	return ValidateOutboundHTTPURLContext(context.Background(), raw)
-}
-
 func ValidateOutboundHTTPURLContext(ctx context.Context, raw string) (*url.URL, error) {
 	return validateOutboundHTTPURLContext(ctx, raw, PrivateNetworkEgressAllowed())
 }

@@ -296,11 +296,21 @@ func TestApplyManagedProxyFailureActionsBatchPostgres(t *testing.T) {
 
 	// Verify wsDelete removed managed proxies, filter indexes, tags, checker plans, and recorded tombstone.
 	var delRemaining, delIndexRemaining, delTags, delPlans, delTombstones int64
-	db.Model(&domain.ManagedProxy{}).Where("workspace_id = ?", wsDelete.ID).Count(&delRemaining)
-	db.Model(&domain.WorkspaceProxyFilterIndex{}).Where("workspace_id = ?", wsDelete.ID).Count(&delIndexRemaining)
-	db.Model(&domain.ProxyTagAssignment{}).Where("workspace_id = ?", wsDelete.ID).Count(&delTags)
-	db.Model(&domain.ProxyCheckerPlan{}).Where("workspace_id = ?", wsDelete.ID).Count(&delPlans)
-	db.Model(&domain.CheckerProxyChange{}).Where("workspace_id = ? AND proxy_id = ? AND deleted = TRUE", wsDelete.ID, proxies[0].ID).Count(&delTombstones)
+	if err := db.Model(&domain.ManagedProxy{}).Where("workspace_id = ?", wsDelete.ID).Count(&delRemaining).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&domain.WorkspaceProxyFilterIndex{}).Where("workspace_id = ?", wsDelete.ID).Count(&delIndexRemaining).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&domain.ProxyTagAssignment{}).Where("workspace_id = ?", wsDelete.ID).Count(&delTags).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&domain.ProxyCheckerPlan{}).Where("workspace_id = ?", wsDelete.ID).Count(&delPlans).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&domain.CheckerProxyChange{}).Where("workspace_id = ? AND proxy_id = ? AND deleted = TRUE", wsDelete.ID, proxies[0].ID).Count(&delTombstones).Error; err != nil {
+		t.Fatal(err)
+	}
 	if delRemaining != 1 || delIndexRemaining != 1 || delTags != 0 || delPlans != 0 || delTombstones != 1 {
 		t.Fatalf("wsDelete state: managed=%d index=%d tags=%d plans=%d tombstones=%d", delRemaining, delIndexRemaining, delTags, delPlans, delTombstones)
 	}
@@ -424,9 +434,15 @@ func TestApplyManagedProxyFailureActionsConcurrentPauseRacePostgres(t *testing.T
 		t.Fatalf("state = %q, want paused", managed.State)
 	}
 	var tags, plans, tombstones int64
-	db.Model(&domain.ProxyTagAssignment{}).Where("workspace_id = ? AND proxy_id = ?", ws.ID, proxyID).Count(&tags)
-	db.Model(&domain.ProxyCheckerPlan{}).Where("workspace_id = ? AND proxy_id = ?", ws.ID, proxyID).Count(&plans)
-	db.Model(&domain.CheckerProxyChange{}).Where("workspace_id = ? AND proxy_id = ? AND deleted = TRUE", ws.ID, proxyID).Count(&tombstones)
+	if err := db.Model(&domain.ProxyTagAssignment{}).Where("workspace_id = ? AND proxy_id = ?", ws.ID, proxyID).Count(&tags).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&domain.ProxyCheckerPlan{}).Where("workspace_id = ? AND proxy_id = ?", ws.ID, proxyID).Count(&plans).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&domain.CheckerProxyChange{}).Where("workspace_id = ? AND proxy_id = ? AND deleted = TRUE", ws.ID, proxyID).Count(&tombstones).Error; err != nil {
+		t.Fatal(err)
+	}
 	if tags != 1 || plans != wantPlans || tombstones != 0 {
 		t.Fatalf("manual pause lost checker state: tags=%d plans=%d (want %d) tombstones=%d", tags, plans, wantPlans, tombstones)
 	}

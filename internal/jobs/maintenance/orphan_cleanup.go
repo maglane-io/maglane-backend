@@ -34,10 +34,6 @@ type CleanupStep struct {
 // StartOrphanCleanupRoutine runs the orphan cleanup passes, and the extra
 // steps after each pass, on the leader instance until ctx ends.
 func StartOrphanCleanupRoutine(ctx context.Context, extra ...CleanupStep) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
 	err := support.RunWithLeader(ctx, orphanCleanupLockKey, support.DefaultLeadershipTTL, func(leaderCtx context.Context) {
 		runOrphanCleanupLoop(leaderCtx, extra)
 	})
@@ -47,7 +43,7 @@ func StartOrphanCleanupRoutine(ctx context.Context, extra ...CleanupStep) {
 }
 
 func runOrphanCleanupLoop(ctx context.Context, extra []CleanupStep) {
-	interval := resolveCleanupInterval()
+	interval := cleanupInterval(envCleanupInterval, envCleanupIntervalMinutes, defaultCleanupMinutes)
 	retry := resolveCleanupDuration(envCleanupRetryInterval, defaultCleanupRetry)
 	// An orphan-proxy pass can span runs. Its cursor lasts while this instance
 	// leads; a new leader starts a new pass.
@@ -76,19 +72,17 @@ func runOrphanCleanupPasses(ctx context.Context, interval, retry time.Duration, 
 	}
 }
 
-func resolveCleanupInterval() time.Duration {
-	if raw := support.GetEnv(envCleanupInterval, ""); raw != "" {
+func cleanupInterval(key, minutesKey string, defaultMinutes int) time.Duration {
+	if raw := support.GetEnv(key, ""); raw != "" {
 		if parsed, err := time.ParseDuration(raw); err == nil && parsed > 0 {
 			return parsed
 		}
-		log.Warn("Invalid PROXY_ORPHAN_CLEAN_INTERVAL value, falling back to minutes env", "value", raw)
+		log.Warn("Invalid "+key+" value, falling back to minutes env", "value", raw)
 	}
-
-	minutes := support.GetEnvInt(envCleanupIntervalMinutes, defaultCleanupMinutes)
+	minutes := support.GetEnvInt(minutesKey, defaultMinutes)
 	if minutes <= 0 {
-		minutes = defaultCleanupMinutes
+		minutes = defaultMinutes
 	}
-
 	return time.Duration(minutes) * time.Minute
 }
 
@@ -117,16 +111,11 @@ func runOrphanCleanup(ctx context.Context, extra []CleanupStep, proxyCursor **da
 		failures = append(failures, err)
 	}
 
-	sourceLinkCleanupSucceeded := false
 	if removed, err := database.DeleteOrphanProxyScrapeSiteRelations(ctx); err != nil {
 		log.Error("Failed to cleanup orphan proxy scrape-source links", "error", err)
 		failures = append(failures, err)
 	} else {
 		sourceLinkRemoved = removed
-		sourceLinkCleanupSucceeded = true
-	}
-
-	if sourceLinkCleanupSucceeded {
 		if err := database.ValidateProxyScrapeSiteCascadeConstraints(ctx); err != nil {
 			log.Error("Failed to validate proxy scrape-source cascade constraints", "error", err)
 			failures = append(failures, err)

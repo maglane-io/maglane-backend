@@ -217,3 +217,15 @@ func parseRedisSentinelAddrs(raw string) []string {
 	}
 	return addrs
 }
+
+// RedisOperationContext uses a live caller context when available, then the
+// subscriber's context. Callers apply their own operation timeout.
+func RedisOperationContext(ctx, fallback context.Context) context.Context {
+	if ctx != nil && ctx.Err() == nil {
+		return ctx
+	}
+	if fallback != nil && fallback.Err() == nil {
+		return fallback
+	}
+	return context.Background()
+}
