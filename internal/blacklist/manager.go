@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -37,6 +39,8 @@ var (
 	httpClient  = support.NewRestrictedOutboundHTTPClient(30 * time.Second)
 	ipRegex     = regexp.MustCompile(`[0-9A-Fa-f:.]+(?:/[0-9]{1,3})?`)
 )
+
+var errSourceBlocked = errors.New("blacklist source blocked")
 
 type atomicMap struct {
 	val atomic.Value
@@ -86,6 +90,7 @@ func (a *atomicRangeCache) Store(r blacklistRangeCache) {
 
 type RefreshOutcome struct {
 	Sources          int
+	FailedSources    int
 	TotalFromSources int
 	NewIPs           int
 	NewRanges        int
@@ -215,8 +220,8 @@ func StartRefreshRoutine(ctx context.Context) {
 }
 
 // RunRefresh triggers a refresh immediately (outside of the scheduled loop).
-func RunRefresh(ctx context.Context, reason string, force bool) {
-	triggerRefresh(ctx, reason, force)
+func RunRefresh(ctx context.Context, reason string) {
+	triggerRefresh(ctx, reason)
 }
 
 func runRefreshLoop(ctx context.Context, intervalValue *atomic.Value, updateSignal <-chan struct{}) {
@@ -228,14 +233,14 @@ func runRefreshLoop(ctx context.Context, intervalValue *atomic.Value, updateSign
 	ticker := time.NewTicker(current)
 	defer ticker.Stop()
 
-	triggerRefresh(ctx, "startup", true)
+	triggerRefresh(ctx, "startup")
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			triggerRefresh(ctx, "scheduled", false)
+			triggerRefresh(ctx, "scheduled")
 		case <-updateSignal:
 			newInterval := intervalValue.Load().(time.Duration)
 			if newInterval <= 0 {
@@ -251,8 +256,8 @@ func runRefreshLoop(ctx context.Context, intervalValue *atomic.Value, updateSign
 	}
 }
 
-func triggerRefresh(ctx context.Context, reason string, force bool) {
-	outcome, err := Refresh(ctx, reason, force)
+func triggerRefresh(ctx context.Context, reason string) {
+	outcome, err := Refresh(ctx, reason)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			log.Info("Blacklist refresh canceled", "reason", reason)
@@ -274,6 +279,7 @@ func triggerRefresh(ctx context.Context, reason string, force bool) {
 	log.Info("Blacklist refresh completed",
 		"reason", reason,
 		"sources", outcome.Sources,
+		"failed_sources", outcome.FailedSources,
 		"new_ips", outcome.NewIPs,
 		"cached_ips", outcome.TotalCachedIPs,
 		"cached_ranges", outcome.TotalRanges,
@@ -292,10 +298,11 @@ func drainTicker(ticker *time.Ticker) {
 }
 
 // Refresh downloads all configured blacklist sources, persists the IPs, refreshes the cache,
-// and removes any newly blacklisted proxies from user inventories.
-func Refresh(ctx context.Context, reason string, force bool) (*RefreshOutcome, error) {
+// and removes every blacklisted proxy from user inventories. A source that fails keeps the
+// entries it last reported; a source that is no longer configured loses them.
+func Refresh(ctx context.Context, reason string) (*RefreshOutcome, error) {
 	result, err, _ := refreshOnce.Do("refresh", func() (interface{}, error) {
-		return doRefresh(ctx, reason, force)
+		return doRefresh(ctx, reason)
 	})
 	if err != nil {
 		return nil, err
@@ -307,29 +314,19 @@ func Refresh(ctx context.Context, reason string, force bool) (*RefreshOutcome, e
 	return outcome, nil
 }
 
-func doRefresh(ctx context.Context, reason string, force bool) (*RefreshOutcome, error) {
+func doRefresh(ctx context.Context, reason string) (*RefreshOutcome, error) {
 	cfg := config.GetConfig()
 	sources := append([]string(nil), cfg.BlacklistSources...)
 
 	before := cloneSet(cache.Load())
 	beforeRanges := rangeCache.Load().entries
 
-	if len(sources) == 0 {
-		if err := LoadCache(ctx); err != nil {
-			return nil, err
-		}
-		return &RefreshOutcome{
-			Sources:        0,
-			NewIPs:         0,
-			TotalCachedIPs: len(cache.Load()),
-		}, nil
-	}
-
 	var (
 		totalFromSources int
 		totalRanges      int
 		allIPs           []domain.BlacklistedIP
 		allRanges        []domain.BlacklistedRange
+		failedSources    []string
 	)
 
 	for _, src := range sources {
@@ -339,6 +336,10 @@ func doRefresh(ctx context.Context, reason string, force bool) (*RefreshOutcome,
 				return nil, fetchErr
 			}
 			log.Warn("Blacklist fetch failed", "source", src, "error", fetchErr)
+			// The website blacklist disables a source, so its entries go.
+			if !errors.Is(fetchErr, errSourceBlocked) {
+				failedSources = append(failedSources, src)
+			}
 			continue
 		}
 
@@ -354,6 +355,15 @@ func doRefresh(ctx context.Context, reason string, force bool) (*RefreshOutcome,
 		}
 	}
 
+	if len(failedSources) > 0 {
+		lastIPs, lastRanges, err := listEntriesFromSources(ctx, failedSources)
+		if err != nil {
+			return nil, err
+		}
+		allIPs = append(allIPs, lastIPs...)
+		allRanges = append(allRanges, lastRanges...)
+	}
+
 	if _, _, err := ReplaceBlacklistData(ctx, allIPs, allRanges); err != nil {
 		return nil, err
 	}
@@ -367,33 +377,24 @@ func doRefresh(ctx context.Context, reason string, force bool) (*RefreshOutcome,
 	newIPs := diffSets(current, before)
 	newRanges := diffRanges(currentRanges, beforeRanges)
 
-	var (
-		removed int64
-		orphans []domain.Proxy
-	)
-
-	if len(newIPs) > 0 || len(newRanges) > 0 || force {
-		var err error
-		removed, orphans, err = RemoveProxiesByIPs(ctx, newIPs)
-		if err != nil {
-			return nil, err
-		}
-		var rangeRemoved int64
-		var rangeOrphans []domain.Proxy
-		rangeRemoved, rangeOrphans, err = RemoveProxiesByRanges(ctx, newRanges)
-		if err != nil {
-			return nil, err
-		}
-		removed += rangeRemoved
-		orphans = append(orphans, rangeOrphans...)
-	}
-
+	// The stored list has changed whether or not the removal below succeeds.
 	if err := broadcastRefreshUpdate(ctx, reason); err != nil {
 		log.Warn("Blacklist refresh: failed to publish update", "reason", reason, "error", err)
 	}
 
+	// Remove against every entry, not only the new ones: the cache no longer
+	// tells which entries an earlier failed removal still has to apply.
+	removed, orphans, ipErr := RemoveProxiesByIPs(ctx, slices.Collect(maps.Keys(current)))
+	rangeRemoved, rangeOrphans, rangeErr := RemoveProxiesByRanges(ctx, currentRanges)
+	if err := errors.Join(ipErr, rangeErr); err != nil {
+		return nil, err
+	}
+	removed += rangeRemoved
+	orphans = append(orphans, rangeOrphans...)
+
 	return &RefreshOutcome{
 		Sources:          len(sources),
+		FailedSources:    len(failedSources),
 		TotalFromSources: totalFromSources,
 		NewIPs:           len(newIPs),
 		NewRanges:        len(newRanges),
@@ -445,7 +446,7 @@ func fetchBlacklist(ctx context.Context, source string) ([]string, []domain.Blac
 	}
 
 	if config.IsWebsiteBlocked(source) {
-		return nil, nil, fmt.Errorf("blacklist source blocked: %s", source)
+		return nil, nil, fmt.Errorf("%w: %s", errSourceBlocked, source)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
@@ -466,13 +467,20 @@ func fetchBlacklist(ctx context.Context, source string) ([]string, []domain.Blac
 		return nil, nil, fmt.Errorf("unexpected status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
-	limited := io.LimitReader(resp.Body, maxResponseBytes)
+	// The extra byte tells a response at the limit from one cut off by it.
+	limited := io.LimitReader(resp.Body, maxResponseBytes+1)
 	content, err := io.ReadAll(limited)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read response: %w", err)
 	}
+	if len(content) > maxResponseBytes {
+		return nil, nil, fmt.Errorf("response exceeds %d bytes", maxResponseBytes)
+	}
 
-	ips, ranges := parseIPs(content)
+	ips, ranges, err := parseIPs(content)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parse response: %w", err)
+	}
 	if len(ips) == 0 && len(ranges) == 0 {
 		preview := string(bytes.TrimSpace(bytes.SplitN(content, []byte{'\n'}, 2)[0]))
 		if preview == "" {
@@ -487,7 +495,7 @@ func fetchBlacklist(ctx context.Context, source string) ([]string, []domain.Blac
 	return ips, ranges, nil
 }
 
-func parseIPs(payload []byte) ([]string, []domain.BlacklistedRange) {
+func parseIPs(payload []byte) ([]string, []domain.BlacklistedRange, error) {
 	scanner := bufio.NewScanner(bytes.NewReader(payload))
 	scanner.Buffer(make([]byte, 1024), 1024*1024)
 
@@ -516,14 +524,14 @@ func parseIPs(payload []byte) ([]string, []domain.BlacklistedRange) {
 	}
 
 	if err := scanner.Err(); err != nil {
-		log.Warn("Blacklist scanner warning", "error", err)
+		return nil, nil, err
 	}
 
 	out := make([]string, 0, len(seen))
 	for ip := range seen {
 		out = append(out, ip)
 	}
-	return out, ranges
+	return out, ranges, nil
 }
 
 func normalizeIP(raw string) string {

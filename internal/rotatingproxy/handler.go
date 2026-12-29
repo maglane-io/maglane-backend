@@ -306,7 +306,7 @@ func (h *socksProxyHandler) handleSocks4(conn net.Conn) {
 	clearConnDeadline(conn)
 	clearConnDeadline(upstreamConn)
 	recordManagedTrafficFunc(h.rotator.WorkspaceID, 1, 0)
-	managedBytes := pipeConnections(conn, upstreamConn)
+	managedBytes := pipeConnections(withEarlyPayload(conn, reader), upstreamConn)
 	recordManagedTrafficFunc(h.rotator.WorkspaceID, 0, managedBytes)
 	h.traffic.AddBytes(h.rotator.WorkspaceID, h.rotator.ID, rotatortraffic.Tunnel, managedBytes)
 }
@@ -774,7 +774,7 @@ func (h *proxyHandler) handleConnect(w http.ResponseWriter, r *http.Request) {
 	clearConnDeadline(clientConn)
 	clearConnDeadline(upConn)
 	recordManagedTrafficFunc(h.rotator.WorkspaceID, 1, 0)
-	managedBytes := pipeConnections(clientConn, upConn)
+	managedBytes := pipeConnections(withEarlyPayload(clientConn, buf.Reader), upConn)
 	recordManagedTrafficFunc(h.rotator.WorkspaceID, 0, managedBytes)
 	h.traffic.AddBytes(h.rotator.WorkspaceID, h.rotator.ID, rotatortraffic.Tunnel, managedBytes)
 }
@@ -850,7 +850,9 @@ func dialUpstream(next *dto.RotatingProxyNext) (net.Conn, error) {
 	return dialer.Dial("tcp", address)
 }
 
-func performUpstreamConnect(conn net.Conn, targetHost string, next *dto.RotatingProxyNext) error {
+// performUpstreamConnect returns the connection to tunnel through, which also
+// holds the payload that arrived together with the upstream's answer.
+func performUpstreamConnect(conn net.Conn, targetHost string, next *dto.RotatingProxyNext) (net.Conn, error) {
 	applyConnDeadline(conn, handshakeTimeout)
 	defer clearConnDeadline(conn)
 
@@ -862,22 +864,53 @@ func performUpstreamConnect(conn net.Conn, targetHost string, next *dto.Rotating
 	request += "\r\n"
 
 	if _, err := conn.Write([]byte(request)); err != nil {
-		return err
+		return nil, err
 	}
 
 	reader := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(reader, &http.Request{Method: http.MethodConnect})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
 		io.Copy(io.Discard, resp.Body)
-		return fmt.Errorf("upstream returned status %d", resp.StatusCode)
+		return nil, fmt.Errorf("upstream returned status %d", resp.StatusCode)
 	}
 
-	return nil
+	// A successful answer has no body, whatever its headers say: everything
+	// behind them is tunnel payload, which closing the body could consume.
+	return withEarlyPayload(conn, reader), nil
+}
+
+// earlyPayloadConn is a connection whose peer sent payload together with its
+// handshake. That payload already left the socket and is read before the rest.
+type earlyPayloadConn struct {
+	net.Conn
+	early []byte
+}
+
+// withEarlyPayload returns conn with the payload its handshake reader holds.
+// Without any it returns conn itself, so that the tunnel copies between the
+// sockets directly. The reader must not be used afterwards.
+func withEarlyPayload(conn net.Conn, handshake *bufio.Reader) net.Conn {
+	early, _ := handshake.Peek(handshake.Buffered())
+	if len(early) == 0 {
+		return conn
+	}
+	return &earlyPayloadConn{Conn: conn, early: early}
+}
+
+func (c *earlyPayloadConn) Read(payload []byte) (int, error) {
+	if c.early == nil {
+		return c.Conn.Read(payload)
+	}
+	read := copy(payload, c.early)
+	if c.early = c.early[read:]; len(c.early) == 0 {
+		c.early = nil
+	}
+	return read, nil
 }
 
 func pipeConnections(left, right net.Conn) uint64 {
@@ -1039,11 +1072,12 @@ func connectThroughUpstream(target string, next *dto.RotatingProxyNext) (net.Con
 
 	switch strings.ToLower(next.Protocol) {
 	case "http", "https":
-		if err := performUpstreamConnectFunc(upConn, target, next); err != nil {
+		tunnel, err := performUpstreamConnectFunc(upConn, target, next)
+		if err != nil {
 			_ = upConn.Close()
 			return nil, err
 		}
-		return upConn, nil
+		return tunnel, nil
 	case "socks5":
 		if err := performSocks5UpstreamConnect(upConn, target, next); err != nil {
 			_ = upConn.Close()

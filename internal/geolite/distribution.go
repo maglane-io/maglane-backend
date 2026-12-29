@@ -25,6 +25,8 @@ const (
 type geoLiteUpdatePayload struct {
 	Files     []string `json:"files"`
 	UpdatedAt string   `json:"updated_at,omitempty"`
+	// Source is the publishing instance. Older backends do not send it.
+	Source string `json:"source,omitempty"`
 }
 
 type geoLiteRedisState struct {
@@ -106,6 +108,7 @@ func PublishGeoLiteDatabases(ctx context.Context, filenames []string) error {
 	payload := geoLiteUpdatePayload{
 		Files:     filenames,
 		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+		Source:    support.GetInstanceID(),
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -148,6 +151,10 @@ func subscribeToGeoLiteUpdates(ctx context.Context, client *redis.Client) {
 			log.Error("geolite redis sync: failed to apply update", "error", err)
 		} else if updated {
 			log.Info("geolite redis sync: applied update", "files", files)
+			// The publisher requests its own pass when its download completes.
+			if payload.Source != support.GetInstanceID() {
+				requestProxyGeoRefresh("geolite-sync")
+			}
 		}
 	}
 }

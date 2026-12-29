@@ -70,9 +70,9 @@ func newDBSourceManager(t *testing.T, db *gorm.DB) *dbSourceManager {
 	return &dbSourceManager{db: db}
 }
 
-func (m *dbSourceManager) SaveSources(workspaceID uint, urls []string, _ []uint64, afterSave func(tx *gorm.DB, sites []domain.ScrapeSite) error) ([]domain.ScrapeSite, error) {
+func (m *dbSourceManager) SaveSources(ctx context.Context, workspaceID uint, urls []string, _ []uint64, afterSave func(tx *gorm.DB, sites []domain.ScrapeSite) error) ([]domain.ScrapeSite, error) {
 	var saved []domain.ScrapeSite
-	err := m.db.Transaction(func(tx *gorm.DB) error {
+	err := m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, raw := range urls {
 			var site domain.ScrapeSite
 			if err := tx.Where("url = ?", raw).FirstOrCreate(&site, &domain.ScrapeSite{URL: raw}).Error; err != nil {

@@ -2,7 +2,9 @@ package database
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"maglane/internal/alerts"
@@ -16,6 +18,10 @@ import (
 
 const autoRemoveCleanupBatchSize = 2000
 
+// CleanupAutoRemovalViolations pauses every active route past its workspace's
+// failure threshold, in batches that each commit on their own. When a batch
+// fails, the count and the queue changes still describe the batches committed
+// before it, so callers must apply them alongside the error.
 func CleanupAutoRemovalViolations(ctx context.Context) (int64, []domain.Proxy, []domain.Proxy, error) {
 	if pg.DB == nil {
 		return 0, nil, nil, fmt.Errorf("database not initialised")
@@ -26,72 +32,51 @@ func CleanupAutoRemovalViolations(ctx context.Context) (int64, []domain.Proxy, [
 		db = db.WithContext(ctx)
 	}
 
-	type target struct {
-		WorkspaceID uint
-		ProxyID     uint64
-	}
-
-	hasFilterIndex := db.Migrator().HasTable(&domain.WorkspaceProxyFilterIndex{})
 	var (
-		batch          []target
 		total          int64
+		after          readmodel.WorkspaceProxyPair
 		pausedProxyIDs = make(map[uint64]struct{})
-		queryBase      = db.Table("user_proxies up").
-				Select("up.workspace_id, up.proxy_id").
-				Joins("JOIN workspaces w ON w.id = up.workspace_id").
-				Where("w.auto_remove_failing_proxies = ?", true).
-				Where("w.auto_remove_failure_threshold > 0").
+		cleanupErr     error
+	)
+	for cleanupErr == nil {
+		var batch []readmodel.WorkspaceProxyPair
+		cleanupErr = db.Table("user_proxies up").
+			Select("up.workspace_id, up.proxy_id").
+			Joins("JOIN workspaces w ON w.id = up.workspace_id").
+			Where("w.auto_remove_failing_proxies = ?", true).
+			Where("w.auto_remove_failure_threshold > 0").
 			// Delete requires a new failed check, even after a restart.
 			Where("w.failure_action <> ?", domain.FailureActionDelete).
 			Where("up.state = ?", domain.ManagedProxyStateActive).
-			Where("up.consecutive_failures >= w.auto_remove_failure_threshold")
-	)
-
-	result := queryBase.FindInBatches(&batch, autoRemoveCleanupBatchSize, func(tx *gorm.DB, _ int) error {
-		if len(batch) == 0 {
-			return nil
+			Where("up.consecutive_failures >= w.auto_remove_failure_threshold").
+			Where("(up.workspace_id, up.proxy_id) > (?, ?)", after.WorkspaceID, after.ProxyID).
+			Order("up.workspace_id, up.proxy_id").
+			Limit(autoRemoveCleanupBatchSize).
+			Scan(&batch).Error
+		if cleanupErr != nil || len(batch) == 0 {
+			break
 		}
+		after = batch[len(batch)-1]
 
-		perWorkspace := make(map[uint][]uint64)
-		pausedPairs := make([]readmodel.WorkspaceProxyPair, 0, len(batch))
-		for _, item := range batch {
-			perWorkspace[item.WorkspaceID] = append(perWorkspace[item.WorkspaceID], item.ProxyID)
-			pausedPairs = append(pausedPairs, readmodel.WorkspaceProxyPair{WorkspaceID: item.WorkspaceID, ProxyID: item.ProxyID})
+		requests := make([]ManagedProxyFailureActionRequest, len(batch))
+		for i, pair := range batch {
+			requests[i] = ManagedProxyFailureActionRequest{WorkspaceID: pair.WorkspaceID, ProxyID: pair.ProxyID, Action: domain.FailureActionPause}
 		}
-
-		now := time.Now().UTC()
-		for workspaceID, proxyIDs := range perWorkspace {
-			result := tx.Model(&domain.ManagedProxy{}).
-				Where("workspace_id = ? AND proxy_id IN ? AND state = ?", workspaceID, proxyIDs, domain.ManagedProxyStateActive).
-				Updates(map[string]any{
-					"state":        domain.ManagedProxyStatePaused,
-					"pause_reason": domain.ManagedProxyPauseReasonFailure,
-					"paused_at":    now,
-				})
-			if result.Error != nil {
-				return result.Error
-			}
-			total += result.RowsAffected
-			for _, proxyID := range proxyIDs {
-				pausedProxyIDs[proxyID] = struct{}{}
-			}
+		var result ManagedProxyFailureActionResult
+		result, cleanupErr = applyManagedProxyFailureActions(db, requests)
+		total += int64(len(result.Changed))
+		for key := range result.Changed {
+			pausedProxyIDs[key.ProxyID] = struct{}{}
 		}
-		if hasFilterIndex {
-			if err := readmodel.MarkWorkspaceProxyFilterIndexesPaused(tx, pausedPairs, domain.ManagedProxyPauseReasonFailure); err != nil {
-				return err
-			}
-		}
-
-		return nil
-	})
-	if result.Error != nil {
-		return 0, nil, nil, result.Error
 	}
 
 	inactive, refresh, err := LoadProxyQueueChangesForUint64(db, mapKeysUint64(pausedProxyIDs))
-	return total, inactive, refresh, err
+	return total, inactive, refresh, errors.Join(cleanupErr, err)
 }
 
+// CleanupProxyLimitViolations pauses the newest routes beyond each workspace's
+// capacity, one transaction per workspace. Like CleanupAutoRemovalViolations,
+// it reports the workspaces committed before an error alongside that error.
 func CleanupProxyLimitViolations(ctx context.Context) (int64, []domain.Proxy, []domain.Proxy, error) {
 	if pg.DB == nil {
 		return 0, nil, nil, fmt.Errorf("database not initialised")
@@ -105,6 +90,7 @@ func CleanupProxyLimitViolations(ctx context.Context) (int64, []domain.Proxy, []
 		return 0, nil, nil, err
 	}
 	var total int64
+	var cleanupErr error
 	allPaused := make(map[uint64]struct{})
 	for _, subscription := range subscriptions {
 		limit, unlimited := subscription.ActivationLimit()
@@ -113,7 +99,8 @@ func CleanupProxyLimitViolations(ctx context.Context) (int64, []domain.Proxy, []
 		}
 		paused, proxyIDs, err := pauseWorkspaceCapacityOverflow(db, subscription.WorkspaceID, limit)
 		if err != nil {
-			return 0, nil, nil, err
+			cleanupErr = err
+			break
 		}
 		total += paused
 		for _, proxyID := range proxyIDs {
@@ -121,7 +108,7 @@ func CleanupProxyLimitViolations(ctx context.Context) (int64, []domain.Proxy, []
 		}
 	}
 	inactive, refresh, err := LoadProxyQueueChangesForUint64(db, mapKeysUint64(allPaused))
-	return total, inactive, refresh, err
+	return total, inactive, refresh, errors.Join(cleanupErr, err)
 }
 
 func cleanupProxyLimitViolationsWithConfig(ctx context.Context, limitCfg config.ProxyLimitConfig) (int64, []domain.Proxy, []domain.Proxy, error) {
@@ -203,17 +190,19 @@ func pauseWorkspaceCapacityOverflow(db *gorm.DB, workspaceID uint, limit uint64)
 			return nil
 		}
 		now := time.Now().UTC()
-		result := tx.Model(&domain.ManagedProxy{}).
-			Where("workspace_id = ? AND proxy_id IN ? AND state = ?", workspaceID, proxyIDs, domain.ManagedProxyStateActive).
-			Updates(map[string]any{
-				"state":        domain.ManagedProxyStatePaused,
-				"pause_reason": domain.ManagedProxyPauseReasonCapacity,
-				"paused_at":    now,
-			})
-		if result.Error != nil {
-			return result.Error
+		for chunk := range slices.Chunk(proxyIDs, pg.DeleteChunkSize) {
+			result := tx.Model(&domain.ManagedProxy{}).
+				Where("workspace_id = ? AND proxy_id IN ? AND state = ?", workspaceID, chunk, domain.ManagedProxyStateActive).
+				Updates(map[string]any{
+					"state":        domain.ManagedProxyStatePaused,
+					"pause_reason": domain.ManagedProxyPauseReasonCapacity,
+					"paused_at":    now,
+				})
+			if result.Error != nil {
+				return result.Error
+			}
+			paused += result.RowsAffected
 		}
-		paused = result.RowsAffected
 		if err := refreshManagedProxyLifecycleReadModels(tx, workspaceID, proxyIDs); err != nil {
 			return err
 		}

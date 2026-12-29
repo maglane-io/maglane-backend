@@ -965,7 +965,7 @@ func (rpq *RedisProxyQueue) RequeueAll() (int64, error) {
 			args := make([]interface{}, 0, 2*(end-start))
 			for index, member := range members[start:end] {
 				position := int64(start + index)
-				offset := (interval * time.Duration(position)) / time.Duration(count)
+				offset := queueutil.SpreadOffset(interval, position, count)
 				args = append(args, member, now.Add(offset).UnixMilli())
 			}
 

@@ -75,7 +75,7 @@ func insertAndAssociateProxies(proxies []domain.Proxy, workspaceIDs []uint) (_ [
 	if tx.Error != nil {
 		return nil, tx.Error
 	}
-	defer transactionRollbackHandler(tx)
+	defer transactionRollbackHandler(tx, &err)
 	defer func() {
 		if err != nil {
 			tx.Rollback()
@@ -509,10 +509,13 @@ func fetchProxiesWithWorkspaces(tx *gorm.DB, proxies []domain.Proxy) ([]domain.P
 	return results, nil
 }
 
-func transactionRollbackHandler(tx *gorm.DB) {
+// transactionRollbackHandler turns a panic into a rollback and the caller's
+// error. Defer it directly; recover has no effect one call deeper.
+func transactionRollbackHandler(tx *gorm.DB, err *error) {
 	if r := recover(); r != nil {
 		tx.Rollback()
 		log.Errorf("Transaction rolled back due to panic: %v", r)
+		*err = fmt.Errorf("transaction rolled back due to panic: %v", r)
 	}
 }
 

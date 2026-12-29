@@ -202,7 +202,7 @@ func (rssq *RedisScrapeSiteQueue) AddToQueue(sites []domain.ScrapeSite) error {
 		siteKey := scrapesiteKeyPrefix + site.URL
 		queueKey := rssq.queueKeyForMember(site.URL)
 
-		proxyJSON, err := json.Marshal(site)
+		proxyJSON, err := encodeScrapeSite(site)
 		if err != nil {
 			return fmt.Errorf("failed to marshal site: %w", err)
 		}
@@ -242,6 +242,10 @@ func (rssq *RedisScrapeSiteQueue) AddToQueue(sites []domain.ScrapeSite) error {
 	return nil
 }
 
+// RemoveFromQueue removes sources unconditionally, including from a worker that
+// is fetching them. A caller that decided on the removal from an earlier
+// database read must publish sources that gained a subscriber since then again.
+// Workers use RemoveUnusedScrapeSite instead.
 func (rssq *RedisScrapeSiteQueue) RemoveFromQueue(sites []domain.ScrapeSite) error {
 	if rssq == nil {
 		return errors.New("redis scrape queue is nil")
@@ -363,7 +367,7 @@ func (rssq *RedisScrapeSiteQueue) GetNextScrapeSiteContext(ctx context.Context) 
 			return ScrapeSiteJob{}, fmt.Errorf("failed to unmarshal scrape schedule: %w", err)
 		}
 		return ScrapeSiteJob{Site: site, Interval: checkpace.FallbackInterval, Schedule: schedule,
-			queueKey: popResult.QueueKey, leaseScoreMS: popResult.LeaseScoreMS, claimID: popResult.ClaimID}, nil
+			queueKey: popResult.QueueKey, leaseScoreMS: popResult.LeaseScoreMS, claimID: popResult.ClaimID, payload: popResult.SiteJSON}, nil
 	}
 }
 
@@ -579,7 +583,7 @@ func (rssq *RedisScrapeSiteQueue) RequeueAll() (int64, error) {
 			pipe := client.Pipeline()
 			for index, member := range members[start:end] {
 				position := int64(start + index)
-				offset := (interval * time.Duration(position)) / time.Duration(count)
+				offset := queueutil.SpreadOffset(interval, position, count)
 				nextCheck := now.Add(offset)
 				pipe.Eval(ctx, luaScrapeForceScript, rssq.forceKeys(key, member), member, nextCheck.UnixMilli(), "")
 			}

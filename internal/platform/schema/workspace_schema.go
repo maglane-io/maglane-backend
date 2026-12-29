@@ -16,22 +16,26 @@ import (
 // These migration-only rows create the workspace tables without asking GORM
 // to traverse resource relationships before their legacy ownership columns
 // have been renamed.
+//
+// Create replaces a zero value with the column default, so every setting whose
+// default is not zero is a pointer here. Otherwise a legacy account's disabled
+// option or zero limit would come back enabled in its workspace.
 type workspaceMigrationRow struct {
 	ID       uint   `gorm:"primaryKey;autoIncrement"`
 	Name     string `gorm:"not null;size:120"`
 	Personal bool   `gorm:"not null;default:false;index"`
 
-	HTTPProtocol               bool   `gorm:"not null;default:false"`
-	HTTPSProtocol              bool   `gorm:"not null;default:true"`
-	SOCKS4Protocol             bool   `gorm:"not null;default:false"`
-	SOCKS5Protocol             bool   `gorm:"not null;default:false"`
-	Timeout                    uint16 `gorm:"not null;default:7500"`
-	Retries                    uint8  `gorm:"not null;default:2"`
-	UseHttpsForSocks           bool   `gorm:"not null;default:true"`
-	TransportProtocol          string `gorm:"not null;default:'tcp'"`
-	AutoRemoveFailingProxies   bool   `gorm:"not null;default:false"`
-	AutoRemoveFailureThreshold uint8  `gorm:"not null;default:3"`
-	FailureAction              string `gorm:"not null;size:16;default:'pause'"`
+	HTTPProtocol               bool    `gorm:"not null;default:false"`
+	HTTPSProtocol              *bool   `gorm:"not null;default:true"`
+	SOCKS4Protocol             bool    `gorm:"not null;default:false"`
+	SOCKS5Protocol             bool    `gorm:"not null;default:false"`
+	Timeout                    *uint16 `gorm:"not null;default:7500"`
+	Retries                    *uint8  `gorm:"not null;default:2"`
+	UseHttpsForSocks           *bool   `gorm:"not null;default:true"`
+	TransportProtocol          string  `gorm:"not null;default:'tcp'"`
+	AutoRemoveFailingProxies   bool    `gorm:"not null;default:false"`
+	AutoRemoveFailureThreshold *uint8  `gorm:"not null;default:3"`
+	FailureAction              string  `gorm:"not null;size:16;default:'pause'"`
 
 	CreatedAt time.Time
 	UpdatedAt time.Time
@@ -206,15 +210,15 @@ func SeedPersonalWorkspaces(db *gorm.DB) error {
 			Name:                       PersonalWorkspaceName(user.Email),
 			Personal:                   true,
 			HTTPProtocol:               user.HTTPProtocol,
-			HTTPSProtocol:              user.HTTPSProtocol,
+			HTTPSProtocol:              &user.HTTPSProtocol,
 			SOCKS4Protocol:             user.SOCKS4Protocol,
 			SOCKS5Protocol:             user.SOCKS5Protocol,
-			Timeout:                    user.Timeout,
-			Retries:                    user.Retries,
-			UseHttpsForSocks:           user.UseHttpsForSocks,
+			Timeout:                    &user.Timeout,
+			Retries:                    &user.Retries,
+			UseHttpsForSocks:           &user.UseHttpsForSocks,
 			TransportProtocol:          user.TransportProtocol,
 			AutoRemoveFailingProxies:   user.AutoRemoveFailingProxies,
-			AutoRemoveFailureThreshold: user.AutoRemoveFailureThreshold,
+			AutoRemoveFailureThreshold: &user.AutoRemoveFailureThreshold,
 		}
 		// The one-time ownership rename preserves user_id values, so those
 		// legacy rows need an identically numbered workspace. Once ownership

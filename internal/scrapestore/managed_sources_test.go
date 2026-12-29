@@ -29,7 +29,7 @@ func TestManagedSourcesLeaveManualSubscriptionsAndShareTheTransaction(t *testing
 	const manager = domain.ScrapeSourceManagedBySearXNG
 
 	var hookSites []domain.ScrapeSite
-	saved, err := SaveManagedScrapingSources(1, []string{manualSite.URL, "https://managed.test/proxies"}, domain.ScrapeFetchHTTP, nil, manager,
+	saved, err := SaveManagedScrapingSources(context.Background(), 1, []string{manualSite.URL, "https://managed.test/proxies"}, domain.ScrapeFetchHTTP, nil, manager,
 		func(_ *gorm.DB, sites []domain.ScrapeSite) error {
 			hookSites = sites
 			return nil
@@ -46,7 +46,7 @@ func TestManagedSourcesLeaveManualSubscriptionsAndShareTheTransaction(t *testing
 	}
 
 	boom := errors.New("provenance write failed")
-	if _, err := SaveManagedScrapingSources(1, []string{"https://rolled-back.test/proxies"}, domain.ScrapeFetchHTTP, nil, manager,
+	if _, err := SaveManagedScrapingSources(context.Background(), 1, []string{"https://rolled-back.test/proxies"}, domain.ScrapeFetchHTTP, nil, manager,
 		func(*gorm.DB, []domain.ScrapeSite) error { return boom }); !errors.Is(err, boom) {
 		t.Fatalf("hook error = %v, want %v", err, boom)
 	}
@@ -80,5 +80,30 @@ func TestManagedSourcesLeaveManualSubscriptionsAndShareTheTransaction(t *testing
 	}
 	if len(orphans) != 1 || orphans[0].ID != managedSite.ID {
 		t.Fatalf("orphans = %v, want the managed site %d", orphans, managedSite.ID)
+	}
+}
+
+func TestManagedSourcesRollBackWhenCanceledInTheTransaction(t *testing.T) {
+	db, _, _, _ := setupScrapeSourceTags(t)
+	const url = "https://canceled.test/proxies"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, err := SaveManagedScrapingSources(ctx, 1, []string{url}, domain.ScrapeFetchHTTP, nil, domain.ScrapeSourceManagedBySearXNG,
+		func(*gorm.DB, []domain.ScrapeSite) error {
+			cancel()
+			return nil
+		})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled save error = %v, want context.Canceled", err)
+	}
+	var sites, subscriptions int64
+	if err := db.Model(&domain.ScrapeSite{}).Where("url = ?", url).Count(&sites).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&domain.WorkspaceScrapeSite{}).Where("managed_by <> ''").Count(&subscriptions).Error; err != nil {
+		t.Fatal(err)
+	}
+	if sites != 0 || subscriptions != 0 {
+		t.Fatalf("canceled save kept %d sites and %d subscriptions", sites, subscriptions)
 	}
 }

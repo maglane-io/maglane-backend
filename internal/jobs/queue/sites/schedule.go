@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"time"
 
 	"maglane/internal/domain"
@@ -26,10 +27,14 @@ var luaScrapeForceScript string
 //go:embed renew.lua
 var luaScrapeRenewScript string
 
+//go:embed remove.lua
+var luaScrapeRemoveScript string
+
 var (
 	scrapeCompleteScript = redis.NewScript(luaScrapeCompleteScript)
 	scrapeForceScript    = redis.NewScript(luaScrapeForceScript)
 	scrapeRenewScript    = redis.NewScript(luaScrapeRenewScript)
+	scrapeRemoveScript   = redis.NewScript(luaScrapeRemoveScript)
 	ErrScrapeLeaseLost   = errors.New("scrape source processing lease lost")
 )
 
@@ -55,6 +60,20 @@ type ScrapeSiteJob struct {
 	queueKey     string
 	leaseScoreMS int64
 	claimID      int64
+	payload      string // as claimed; see publishedScrapeSite
+}
+
+// publishedScrapeSite is the queue payload of a source. Publication differs
+// every time the source is published, also under an unchanged site ID, so that
+// a worker can tell whether that happened after its claim. Readers ignore it;
+// payloads queued by earlier versions have none.
+type publishedScrapeSite struct {
+	domain.ScrapeSite
+	Publication uint64 `json:"publication"`
+}
+
+func encodeScrapeSite(site domain.ScrapeSite) ([]byte, error) {
+	return json.Marshal(publishedScrapeSite{ScrapeSite: site, Publication: rand.Uint64()})
 }
 
 func (s ScrapeSchedule) NextAttempt(mode string) (time.Time, string) {
@@ -108,6 +127,23 @@ func (q *RedisScrapeSiteQueue) CompleteScrapeSite(job ScrapeSiteJob) (bool, erro
 	return result == 1, err
 }
 
+// RemoveUnusedScrapeSite removes a claimed source that its worker may not fetch,
+// because it has no subscribers or its website is blocked. It reports false and
+// changes nothing when the source was published again after the claim: a
+// workspace may have subscribed since the worker looked, and the source has no
+// other queue entry.
+func (q *RedisScrapeSiteQueue) RemoveUnusedScrapeSite(job ScrapeSiteJob) (bool, error) {
+	client, err := q.clientOrErr()
+	if err != nil {
+		return false, err
+	}
+	url := job.Site.URL
+	removed, err := scrapeRemoveScript.Run(q.baseContext(), client,
+		[]string{scrapesiteKeyPrefix + url, scrapeScheduleKeyPrefix + url, scrapeLeaseKeyPrefix + url, q.queueKeyForMember(url), legacyScrapesiteQueueKey},
+		url, job.payload).Int()
+	return removed == 1, err
+}
+
 func (q *RedisScrapeSiteQueue) GetScrapeSchedule(ctx context.Context, url, mode string) (time.Time, string, error) {
 	client, err := q.clientOrErr()
 	if err != nil {
@@ -139,7 +175,7 @@ func (q *RedisScrapeSiteQueue) ForceScrapeSite(site domain.ScrapeSite) error {
 	if site.URL == "" {
 		return errors.New("scrape source URL is empty")
 	}
-	payload, err := json.Marshal(site)
+	payload, err := encodeScrapeSite(site)
 	if err != nil {
 		return err
 	}

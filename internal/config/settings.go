@@ -77,6 +77,10 @@ type Config struct {
 	BlacklistTimer   Timer    `json:"blacklist_timer"`
 
 	WebsiteBlacklist []string `json:"website_blacklist"`
+
+	// LegacyCadence is part of the configuration so that the timers follow it
+	// through the settings file and Redis until their conversion commits.
+	LegacyCadence *LegacyCadence `json:"legacy_cadence,omitempty"`
 }
 
 type judge struct {
@@ -130,21 +134,29 @@ const (
 	DefaultMonthlyScrapesPerWorkspace uint64 = 3_000
 )
 
-// LegacyCadence holds the checker and scraper timers of a settings file written
-// before monthly allowances existed. Startup converts them once, after the
-// database is available, so existing workspaces keep their cadence.
+// LegacyCadence holds the checker and scraper timers of settings written before
+// monthly allowances existed. Startup converts them once, after the database is
+// available, so existing workspaces keep their cadence.
 type LegacyCadence struct {
-	CheckerTimer *Timer
-	ScraperTimer *Timer
+	CheckerTimer *Timer `json:"checker_timer,omitempty"`
+	ScraperTimer *Timer `json:"scraper_timer,omitempty"`
 }
 
-var legacyCadence atomic.Pointer[LegacyCadence]
-
 // PendingLegacyCadence returns timers that still need conversion, or nil.
-func PendingLegacyCadence() *LegacyCadence { return legacyCadence.Load() }
+func PendingLegacyCadence() *LegacyCadence { return GetConfig().LegacyCadence }
 
-// ClearLegacyCadence marks the legacy timers as converted.
-func ClearLegacyCadence() { legacyCadence.Store(nil) }
+// CommitLegacyCadence stores the converted settings and drops the pending
+// timers in the same commit. convert follows the rules of UpdateGeoLiteConfig
+// and is skipped when another instance has already committed the conversion.
+func CommitLegacyCadence(convert func(cfg *Config)) error {
+	return updateConfig(configUpdateOptions{source: "legacy cadence"}, func(cfg *Config) {
+		if cfg.LegacyCadence == nil {
+			return
+		}
+		convert(cfg)
+		cfg.LegacyCadence = nil
+	})
+}
 
 const (
 	settingsDirectoryPath = "data"
@@ -202,12 +214,10 @@ func ReadSettings() error {
 		log.Warn("Error enforcing settings file permissions", "error", err)
 	}
 
-	var newConfig Config
-	err = json.Unmarshal(data, &newConfig)
+	newConfig, err := decodeConfig(data)
 	if err != nil {
 		return fmt.Errorf("config: parse settings file: %w", err)
 	}
-	applyLegacyDefaults(data, &newConfig)
 
 	if err := applyConfigUpdate(newConfig, configUpdateOptions{source: "file"}); err != nil {
 		return fmt.Errorf("config: apply settings from file: %w", err)
@@ -217,8 +227,25 @@ func ReadSettings() error {
 	return nil
 }
 
+// decodeConfig parses a settings file or a shared configuration, including
+// those written by older releases.
+func decodeConfig(data []byte) (Config, error) {
+	var cfg Config
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return Config{}, err
+	}
+	applyLegacyDefaults(data, &cfg)
+	return cfg, nil
+}
+
 func SetConfig(newConfig Config) error {
-	if err := applyConfigUpdate(newConfig, configUpdateOptions{persistToFile: true, broadcast: true, source: "local"}); err != nil {
+	err := updateConfig(configUpdateOptions{replaceUnreadable: true, source: "local"}, func(cfg *Config) {
+		// Only CommitLegacyCadence ends a pending conversion.
+		pending := cfg.LegacyCadence
+		*cfg = newConfig
+		cfg.LegacyCadence = pending
+	})
+	if err != nil {
 		return fmt.Errorf("config: apply local settings update: %w", err)
 	}
 
@@ -226,15 +253,16 @@ func SetConfig(newConfig Config) error {
 	return nil
 }
 
+// UpdateGeoLiteConfig changes the current configuration in one step, so it
+// cannot undo a concurrent save. updater runs under the update lock and must
+// not save settings itself. It runs again on the newer configuration when
+// another instance saved in between, so repeating it must be harmless.
 func UpdateGeoLiteConfig(updater func(cfg *Config)) error {
 	if updater == nil {
 		return errors.New("config: geolite updater cannot be nil")
 	}
 
-	cfg := GetConfig()
-	updater(&cfg)
-
-	return applyConfigUpdate(cfg, configUpdateOptions{persistToFile: true, broadcast: true, source: "geolite"})
+	return updateConfig(configUpdateOptions{source: "geolite"}, updater)
 }
 
 func MarkGeoLiteUpdated(ts time.Time) error {
@@ -243,27 +271,86 @@ func MarkGeoLiteUpdated(ts time.Time) error {
 	})
 }
 
+// UpdateAbuseIPDBStatus follows the rules of UpdateGeoLiteConfig.
 func UpdateAbuseIPDBStatus(updater func(cfg *Config)) error {
 	if updater == nil {
 		return errors.New("config: abuseipdb updater cannot be nil")
 	}
 
-	cfg := GetConfig()
-	updater(&cfg)
-
-	return applyConfigUpdate(cfg, configUpdateOptions{persistToFile: true, broadcast: true, source: "abuseipdb"})
+	return updateConfig(configUpdateOptions{source: "abuseipdb"}, updater)
 }
 
 type configUpdateOptions struct {
 	persistToFile bool
 	broadcast     bool
-	source        string
+	// base is the shared configuration that a broadcast replaces.
+	base string
+	// committed marks an update that Redis already holds.
+	committed bool
+	// replaceUnreadable lets an update replace a shared configuration that
+	// cannot be decoded.
+	replaceUnreadable bool
+	source            string
+}
+
+// updateConfig applies update to the authoritative configuration and commits
+// the result. configMu is held from the read to the commit, which covers other
+// updates in this process. With Redis synchronization the read comes from Redis
+// and the commit fails if Redis changed since, which covers other instances.
+func updateConfig(opts configUpdateOptions, update func(cfg *Config)) error {
+	configMu.Lock()
+	defer configMu.Unlock()
+
+	opts.persistToFile, opts.broadcast = true, true
+	ctx, client := sharedConfigClient()
+	for range configCommitAttempts {
+		cfg := GetConfig()
+		if client != nil {
+			raw, err := readSharedConfig(ctx, client)
+			if err != nil {
+				return err
+			}
+			opts.base = raw
+			if raw != "" {
+				shared, err := decodeConfig([]byte(raw))
+				if err == nil {
+					cfg = shared
+				} else if !opts.replaceUnreadable {
+					return fmt.Errorf("config: parse shared configuration: %w", err)
+				}
+			}
+		}
+
+		update(&cfg)
+		if err := applyConfigUpdateLocked(cfg, opts); !errors.Is(err, errConfigConflict) {
+			return err
+		}
+	}
+	return errConfigConflict
 }
 
 func applyConfigUpdate(newConfig Config, opts configUpdateOptions) error {
 	configMu.Lock()
 	defer configMu.Unlock()
+	return applyConfigUpdateLocked(newConfig, opts)
+}
 
+// applyConfigUpdateLocked requires configMu.
+//
+// An update has one commit point. With Redis synchronization it is the SET of
+// the shared configuration, and the settings file is only this instance's copy.
+// Without it, it is the rename of the settings file. Partial failures:
+//
+//   - Before the commit, such as staging the file or reaching Redis: nothing
+//     changed anywhere and the update returns an error.
+//   - PUBLISH after SET: the update succeeds. Other instances keep the old
+//     settings until their next update or restart.
+//   - The file of a shared update cannot be written: the update succeeds. The
+//     file is stale until the next update, and a restart prefers Redis.
+//   - The reply to the commit is lost: Redis is read again to find out. Only if
+//     that fails too is an error returned for an update that may have been
+//     committed; its PUBLISH then brings this instance in line.
+func applyConfigUpdateLocked(newConfig Config, opts configUpdateOptions) error {
 	normalizeThreadSettings(&newConfig)
 	normalizeAllowances(&newConfig)
 	if err := newConfig.Plugins.IPGeolocation.Validate(); err != nil {
@@ -312,9 +399,13 @@ func applyConfigUpdate(newConfig Config, opts configUpdateOptions) error {
 		}
 	}
 
+	committed := opts.committed
 	if err := errors.Join(errs...); err != nil {
 		cleanupStagedSettingsFile()
-		return err
+		if !committed {
+			return err
+		}
+		opts.persistToFile, errs = false, nil
 	}
 
 	if opts.broadcast {
@@ -322,8 +413,10 @@ func applyConfigUpdate(newConfig Config, opts configUpdateOptions) error {
 		if err != nil {
 			log.Error("Error serializing configuration for broadcast:", err)
 			errs = append(errs, err)
-		} else if err := broadcastConfigUpdateFn(payload); err != nil {
-			log.Error("Error broadcasting configuration update:", err)
+		} else if committed, err = broadcastConfigUpdateFn(opts.base, payload); err != nil {
+			if !errors.Is(err, errConfigConflict) {
+				log.Error("Error broadcasting configuration update:", err)
+			}
 			errs = append(errs, err)
 		}
 	}
@@ -336,15 +429,13 @@ func applyConfigUpdate(newConfig Config, opts configUpdateOptions) error {
 	if opts.persistToFile {
 		if err := os.Rename(stagedSettingsFilePath, settingsFilePath); err != nil {
 			log.Error("Error replacing settings file with staged configuration:", err)
-			errs = append(errs, err)
+			cleanupStagedSettingsFile()
+			if !committed {
+				return err
+			}
 		} else if err := enforceSettingsFilePermissionsFn(); err != nil {
 			log.Warn("Settings update persisted but failed to enforce file permissions", "error", err)
 		}
-	}
-
-	if err := errors.Join(errs...); err != nil {
-		cleanupStagedSettingsFile()
-		return err
 	}
 
 	configValue.Store(newConfig)
@@ -481,6 +572,9 @@ func applyLegacyDefaults(raw []byte, cfg *Config) {
 		cfg.Checker.SaveResponses = true
 	}
 	legacy := LegacyCadence{}
+	if cfg.LegacyCadence != nil {
+		legacy = *cfg.LegacyCadence
+	}
 	if partial.Checker.MonthlyChecks == nil && partial.Checker.CheckerTimer != nil && CalculateMillisecondsOfCheckingPeriod(*partial.Checker.CheckerTimer) > 0 {
 		legacy.CheckerTimer = partial.Checker.CheckerTimer
 	}
@@ -488,9 +582,7 @@ func applyLegacyDefaults(raw []byte, cfg *Config) {
 		legacy.ScraperTimer = partial.Scraper.ScraperTimer
 	}
 	if legacy.CheckerTimer != nil || legacy.ScraperTimer != nil {
-		legacyCadence.Store(&legacy)
-	} else {
-		legacyCadence.Store(nil)
+		cfg.LegacyCadence = &legacy
 	}
 	if geolite, ok := normalizeGeoLite(partial.LegacyGeoLite, true); partial.Plugins.GeoLite == nil && ok {
 		cfg.Plugins.GeoLite = geolite

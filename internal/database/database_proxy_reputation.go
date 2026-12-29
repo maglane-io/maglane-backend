@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -82,7 +83,7 @@ type reputationSample struct {
 	ProxyID    uint64
 	Protocol   string
 	Alive      bool
-	ResponseMS uint16
+	ResponseMS uint16 `gorm:"column:response_time"`
 	CreatedAt  time.Time
 	Level      string
 }
@@ -1922,15 +1923,17 @@ func GetProxyReputations(ctx context.Context, proxyIDs []uint64) (map[uint64][]d
 
 	db := pg.DB.WithContext(ctx)
 
-	var rows []domain.ProxyReputation
-	if err := db.
-		Where("proxy_id IN ?", proxyIDs).
-		Find(&rows).Error; err != nil {
-		return nil, fmt.Errorf("load proxy reputations: %w", err)
-	}
+	for chunk := range slices.Chunk(proxyIDs, pg.DeleteChunkSize) {
+		var rows []domain.ProxyReputation
+		if err := db.
+			Where("proxy_id IN ?", chunk).
+			Find(&rows).Error; err != nil {
+			return nil, fmt.Errorf("load proxy reputations: %w", err)
+		}
 
-	for _, row := range rows {
-		result[row.ProxyID] = append(result[row.ProxyID], row)
+		for _, row := range rows {
+			result[row.ProxyID] = append(result[row.ProxyID], row)
+		}
 	}
 
 	return result, nil

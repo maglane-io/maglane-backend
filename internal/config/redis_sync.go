@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -15,7 +16,13 @@ const (
 	redisConfigKey     = "maglane:config:settings"
 	redisConfigChannel = "maglane:config:updates"
 	redisOpTimeout     = 5 * time.Second
+
+	// configCommitAttempts bounds the retries after another instance changed
+	// the shared configuration between a read and its commit.
+	configCommitAttempts = 5
 )
+
+var errConfigConflict = errors.New("config: shared configuration changed during the update")
 
 type redisSyncState struct {
 	mu     sync.RWMutex
@@ -26,70 +33,94 @@ type redisSyncState struct {
 
 var globalRedisSync redisSyncState
 
-func EnableRedisSynchronization(ctx context.Context, client *redis.Client) {
+// EnableRedisSynchronization adopts the shared configuration, or seeds it when
+// Redis has none, and then follows updates from other instances. After an error
+// nothing was enabled and the local settings stay active; callers retry.
+func EnableRedisSynchronization(ctx context.Context, client *redis.Client) error {
 	if client == nil {
-		log.Warn("Config synchronization disabled: redis client is nil")
-		return
+		return errors.New("config: redis client is nil")
 	}
 
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
+	// No save may land between adopting the shared configuration and
+	// registering the client, because it would miss Redis.
+	configMu.Lock()
+	defer configMu.Unlock()
+
+	if RedisSynchronizationEnabled() {
+		return nil
+	}
+	if err := adoptSharedConfig(ctx, client); err != nil {
+		return err
+	}
+
 	syncCtx, cancel := context.WithCancel(ctx)
 
 	globalRedisSync.mu.Lock()
-	if globalRedisSync.client != nil {
-		globalRedisSync.mu.Unlock()
-		cancel()
-		return
-	}
-
 	globalRedisSync.client = client
 	globalRedisSync.ctx = syncCtx
 	globalRedisSync.cancel = cancel
 	globalRedisSync.mu.Unlock()
 
-	loaded, err := loadConfigFromRedis(syncCtx, client)
-	if err != nil {
-		log.Error("Config sync: failed to load configuration from redis", "error", err)
-	}
-
-	if !loaded {
-		payload, err := json.Marshal(GetConfig())
-		if err != nil {
-			log.Error("Config sync: failed to serialize configuration for redis", "error", err)
-		} else if err := broadcastConfigUpdate(payload); err != nil {
-			log.Error("Config sync: failed to publish configuration to redis", "error", err)
-		}
-	}
-
 	go subscribeToConfigUpdates(syncCtx, client)
+	return nil
 }
 
-func loadConfigFromRedis(ctx context.Context, client *redis.Client) (bool, error) {
+// RedisSynchronizationEnabled reports whether this instance has adopted the
+// shared configuration.
+func RedisSynchronizationEnabled() bool {
+	globalRedisSync.mu.RLock()
+	defer globalRedisSync.mu.RUnlock()
+	return globalRedisSync.client != nil
+}
+
+// adoptSharedConfig requires configMu. It writes to Redis only when the read
+// succeeded and found no configuration, and only if that is still true when
+// the seed arrives, so a failed read or a concurrent start replaces nothing.
+func adoptSharedConfig(ctx context.Context, client *redis.Client) error {
+	for range configCommitAttempts {
+		raw, err := readSharedConfig(ctx, client)
+		if err != nil {
+			return err
+		}
+
+		if raw == "" {
+			payload, err := json.Marshal(GetConfig())
+			if err != nil {
+				return fmt.Errorf("config: serialize configuration for redis: %w", err)
+			}
+			if err := commitSharedConfig(ctx, client, raw, payload); !errors.Is(err, errConfigConflict) {
+				return err
+			}
+			continue
+		}
+
+		cfg, err := decodeConfig([]byte(raw))
+		if err == nil {
+			err = applyConfigUpdateLocked(cfg, configUpdateOptions{persistToFile: true, committed: true, source: "redis"})
+		}
+		if err != nil {
+			// Reading it again cannot help. An admin save replaces it.
+			log.Error("Config sync: shared configuration is unusable, keeping the local settings", "error", err)
+		}
+		return nil
+	}
+	return errConfigConflict
+}
+
+// readSharedConfig returns an empty string when Redis has no configuration.
+func readSharedConfig(ctx context.Context, client *redis.Client) (string, error) {
 	opCtx, cancel := context.WithTimeout(ctx, redisOpTimeout)
 	defer cancel()
 
-	payload, err := client.Get(opCtx, redisConfigKey).Result()
-	if err != nil {
-		if errors.Is(err, redis.Nil) {
-			return false, nil
-		}
-		return false, err
+	raw, err := client.Get(opCtx, redisConfigKey).Result()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return "", fmt.Errorf("config: read shared configuration: %w", err)
 	}
-
-	var cfg Config
-	if err := json.Unmarshal([]byte(payload), &cfg); err != nil {
-		return true, err
-	}
-	applySearXNGLegacyDefaults([]byte(payload), &cfg.Plugins.SearXNG)
-
-	if err := applyConfigUpdate(cfg, configUpdateOptions{persistToFile: true, source: "redis"}); err != nil {
-		return true, err
-	}
-
-	return true, nil
+	return raw, nil
 }
 
 func subscribeToConfigUpdates(ctx context.Context, client *redis.Client) {
@@ -107,48 +138,82 @@ func subscribeToConfigUpdates(ctx context.Context, client *redis.Client) {
 			continue
 		}
 
-		var cfg Config
-		if err := json.Unmarshal([]byte(msg.Payload), &cfg); err != nil {
+		cfg, err := decodeConfig([]byte(msg.Payload))
+		if err != nil {
 			log.Error("Config sync: invalid payload", "error", err)
 			continue
 		}
-		applySearXNGLegacyDefaults([]byte(msg.Payload), &cfg.Plugins.SearXNG)
 
-		if err := applyConfigUpdate(cfg, configUpdateOptions{persistToFile: true, source: "redis"}); err != nil {
+		if err := applyConfigUpdate(cfg, configUpdateOptions{persistToFile: true, committed: true, source: "redis"}); err != nil {
 			log.Error("Config sync: failed to apply remote update", "error", err)
 		}
 	}
 }
 
-func broadcastConfigUpdate(payload []byte) error {
-	if len(payload) == 0 {
-		return nil
-	}
-
+// sharedConfigClient returns a nil client while synchronization is disabled.
+func sharedConfigClient() (context.Context, *redis.Client) {
 	globalRedisSync.mu.RLock()
 	client := globalRedisSync.client
-	baseCtx := globalRedisSync.ctx
+	ctx := globalRedisSync.ctx
 	globalRedisSync.mu.RUnlock()
 
-	if client == nil {
-		return nil
-	}
-
-	ctx := baseCtx
 	if ctx == nil || ctx.Err() != nil {
 		ctx = context.Background()
 	}
+	return ctx, client
+}
 
+// broadcastConfigUpdate commits payload to Redis if Redis still holds base. It
+// reports false without an error while synchronization is disabled.
+func broadcastConfigUpdate(base string, payload []byte) (bool, error) {
+	ctx, client := sharedConfigClient()
+	if client == nil {
+		return false, nil
+	}
+	if err := commitSharedConfig(ctx, client, base, payload); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// commitConfigScript replaces the shared configuration if it still equals
+// ARGV[1], which is empty when the key must not exist, and announces it. SET is
+// the commit, so a refused PUBLISH is returned as text instead of raised.
+var commitConfigScript = redis.NewScript(`
+if (redis.call('GET', KEYS[1]) or '') ~= ARGV[1] then
+	return 'conflict'
+end
+redis.call('SET', KEYS[1], ARGV[2])
+local announced = redis.pcall('PUBLISH', ARGV[3], ARGV[2])
+if type(announced) == 'table' and announced.err then
+	return announced.err
+end
+return 'committed'
+`)
+
+func commitSharedConfig(ctx context.Context, client *redis.Client, base string, payload []byte) error {
 	opCtx, cancel := context.WithTimeout(ctx, redisOpTimeout)
 	defer cancel()
 
-	if err := client.Set(opCtx, redisConfigKey, payload, 0).Err(); err != nil {
-		return err
+	result, err := commitConfigScript.Run(opCtx, client, []string{redisConfigKey}, base, payload, redisConfigChannel).Text()
+	if err != nil {
+		// Redis may have committed before the reply was lost.
+		stored, readErr := readSharedConfig(ctx, client)
+		if readErr != nil {
+			return fmt.Errorf("config: commit shared configuration, outcome unknown: %w", errors.Join(err, readErr))
+		}
+		if stored != string(payload) {
+			return fmt.Errorf("config: commit shared configuration: %w", err)
+		}
+		return nil
 	}
 
-	if err := client.Publish(opCtx, redisConfigChannel, payload).Err(); err != nil {
-		return err
+	switch result {
+	case "committed":
+	case "conflict":
+		return errConfigConflict
+	default:
+		log.Error("Config sync: configuration saved but not announced; other instances load it with their next update or restart", "error", result)
 	}
-
 	return nil
 }

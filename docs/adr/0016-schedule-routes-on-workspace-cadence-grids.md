@@ -89,7 +89,8 @@ point from the score on is pending.
   point only, or it would lose checks. Its second point stays pending and
   brings the route back, so the horizon also ends at the earliest second point
   of the owners served ahead: no point settled ahead may lie at or after the
-  score the route returns with.
+  score the route returns with. The revisit bound below applies to the horizon
+  too: it ends at the latest six hours after the dequeue.
 - **When the route is due again.** At the earliest point any owner waits for.
   An owner the cycle checked waits for its first point after the cycle ended,
   and after the point it was served ahead for. A check that takes longer than
@@ -103,7 +104,10 @@ point from the score on is pending.
   the route is revisited at its own revisit point instead. Revisit points are
   six hours apart and spread by route. A revisit checks nothing. It bounds how
   long an allowance refill, an upgrade or a shorter interval takes to reach a
-  route, as the six-hour cap did.
+  route, as the six-hour cap did. If the cycle served an owner ahead for a
+  point at or after the revisit point, the route returns one millisecond after
+  that point instead, still within six hours: a revisit before it would serve
+  the point again.
 
 Every owner gets one check per point of its own cadence, and the owners of a
 route share its checks. Under the previous rule every dequeue served the
@@ -114,7 +118,9 @@ and for automatic cadences with one minimum interval, a route is checked once
 per point of the owner that has the most. Automatic cadences with different
 minimum intervals, and automatic beside fixed ones, have points that one check
 cannot always serve together, and a route then gets a few percent more checks
-than that. The measurements below give the numbers.
+than that. Owners that are all slower than six hours and whose intervals do
+not divide each other share fewer checks, because a check is shared for at
+most six hours ahead. The measurements below give the numbers.
 
 Owners without allowance left neither are due nor hold the route. An owner the
 snapshot lacks (before the first load, or a workspace created since the last
@@ -305,6 +311,26 @@ minimum intervals) and 0.71 (fixed and automatic); the shortest single gaps
 were 0.51, 0.13 and 0.36. With one minimum interval no gap was shorter than
 the spacing.
 
+The horizon originally had no six-hour bound. The revisit of a route whose
+owners were all slower than that could then come before a point that was
+already settled, and served it a second time: a route with a 24-hour and a
+20-hour owner made 108 checks for each of them in 60 days, for 60 and 72
+points. For 400 random sets of two to six owners with fixed intervals between
+7 and 168 hours, replayed for 120 days:
+
+| | Median | 90th percentile | 99th percentile | Highest |
+| --- | ---: | ---: | ---: | ---: |
+| Checks charged per point, unbounded | 1.356 | 1.649 | 2.297 | 2.360 |
+| Checks charged per point, bounded | 1.000 | 1.001 | 1.003 | 1.005 |
+| Checks of the route per point of the owner that has the most, unbounded | 1.133 | 1.475 | 2.000 | 2.000 |
+| The same, bounded | 1.000 | 1.340 | 1.785 | 1.917 |
+
+A value just above 1 for the charged checks is a check ahead of a point after
+the end of the replay. For owners whose points are at most six hours apart
+the bound changes no decision.
+`TestEveryCadencePointIsServedExactlyOnce` holds this for owners on both sides
+of six hours.
+
 `TestOwnersOnTheSameCadenceShareOneRequestSequence` runs the worker's own
 selection and assignment builder for the first row of the first table, and
 `TestOwnersOfARouteShareItsChecks` holds its last row and the fixed and
@@ -426,6 +452,10 @@ The scale tests on matched hardware have not been run for this change.
   for their next point instead of being checked at once.
 - A new route waits for its owner's first point, also when it was imported
   alone. Before, the first route of every import batch was due at once.
+- An import that pulls a queued route forward, also one that adds no owner,
+  can bring it back at a point an owner was already served ahead for. The
+  queue score does not record that, so the owner is checked once more for that
+  point.
 - A workspace that an import adds to a route while a worker holds it is seen
   at that route's next dequeue.
 - A workspace whose allowance was used up when the snapshot was taken has no

@@ -220,9 +220,10 @@ route's points are a span or half a span apart and average the cadence.
 Owners share a route's checks. Their grids are laid over each other, so equal
 cadences and cadences that divide each other are due at the same dequeues, and
 a cycle that checks the route also serves an owner whose next point comes
-before the route's next visit. A route is therefore checked once per point of
-the owner that has the most, or a few percent more often where the owners'
-grids are not nested. The decision reads the in-memory allowance snapshot and
+before the route's next visit, at most six hours ahead. That point is then
+settled and is not served again. A route is therefore checked once per point of
+the owner that has the most, or more often where the owners' grids are not
+nested. The decision reads the in-memory allowance snapshot and
 nothing else. If no owner is due, the route is requeued without requests or database
 work. See [ADR 0016](adr/0016-schedule-routes-on-workspace-cadence-grids.md).
 

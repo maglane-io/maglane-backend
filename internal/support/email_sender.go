@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/log"
 	xhtml "golang.org/x/net/html"
 )
 
@@ -81,8 +82,10 @@ func SendEmailContext(ctx context.Context, cfg EmailConfig, toAddress, subject, 
 	if err := writer.Close(); err != nil {
 		return fmt.Errorf("smtp finalize failed: %w", err)
 	}
+	// The server accepted the message above. QUIT only ends the session, and
+	// reporting its failure would make callers send the message again.
 	if err := client.Quit(); err != nil {
-		return fmt.Errorf("smtp quit failed: %w", err)
+		log.Debug("smtp quit failed after the message was accepted", "error", err)
 	}
 
 	return nil

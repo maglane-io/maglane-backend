@@ -1,13 +1,17 @@
 package blacklist
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 
 	"maglane/internal/domain"
 )
 
 func TestParseIPsAcceptsIPv4AndIPv6EntriesAndRanges(t *testing.T) {
-	ips, ranges := parseIPs([]byte(`
+	ips, ranges, err := parseIPs([]byte(`
 deny 192.0.2.8
 deny 2001:0db8::8
 punctuation 203.0.113.9:
@@ -15,6 +19,9 @@ network 198.51.100.0/24
 network 2001:db8:abcd::/48
 invalid 999.1.1.1
 `))
+	if err != nil {
+		t.Fatalf("parse entries: %v", err)
+	}
 
 	ipSet := make(map[string]struct{}, len(ips))
 	for _, ip := range ips {
@@ -105,5 +112,42 @@ func TestFilterProxiesBlocksExactAndRangedIPv6Addresses(t *testing.T) {
 	}
 	if got := allowed[1].GetHost(); got != "gateway.provider.example" {
 		t.Fatalf("allowed hostname route = %q", got)
+	}
+}
+
+func TestFetchBlacklistRejectsIncompleteFeeds(t *testing.T) {
+	const entry = "192.0.2.1\n"
+	comment := strings.Repeat("#", 1023) + "\n"
+	atLimit := entry + strings.Repeat(comment, maxResponseBytes/len(comment))[len(entry):]
+	longLine := strings.Repeat("x", 1<<20+1)
+
+	testCases := map[string]struct {
+		body    string
+		wantErr bool
+		wantIPs []string
+	}{
+		"empty response":            {body: ""},
+		"response at the limit":     {body: atLimit, wantIPs: []string{"192.0.2.1"}},
+		"response over the limit":   {body: atLimit + "192.0.2.2", wantErr: true},
+		"line over the token limit": {body: entry + longLine + "\n192.0.2.2", wantErr: true},
+	}
+	for name, testCase := range testCases {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(testCase.body))
+			}))
+			defer server.Close()
+			previous := httpClient
+			httpClient = server.Client()
+			defer func() { httpClient = previous }()
+
+			ips, ranges, err := fetchBlacklist(t.Context(), server.URL)
+			if (err != nil) != testCase.wantErr {
+				t.Fatalf("fetch error = %v, want error %v", err, testCase.wantErr)
+			}
+			if !slices.Equal(ips, testCase.wantIPs) || len(ranges) != 0 {
+				t.Fatalf("fetched entries = %v and %v, want %v", ips, ranges, testCase.wantIPs)
+			}
+		})
 	}
 }
