@@ -17,29 +17,11 @@ const (
 )
 
 func StartWorkspaceInvitationCleanupRoutine(ctx context.Context) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	err := support.RunWithLeader(ctx, workspaceInvitationCleanupLockKey, support.DefaultLeadershipTTL, func(leaderCtx context.Context) {
-		runWorkspaceInvitationCleanupLoop(leaderCtx)
+		support.RunPeriodic(leaderCtx, workspaceInvitationCleanupInterval, runWorkspaceInvitationCleanup)
 	})
 	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Error("Workspace invitation cleanup routine stopped", "error", err)
-	}
-}
-
-func runWorkspaceInvitationCleanupLoop(ctx context.Context) {
-	ticker := time.NewTicker(workspaceInvitationCleanupInterval)
-	defer ticker.Stop()
-
-	runWorkspaceInvitationCleanup(ctx)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			runWorkspaceInvitationCleanup(ctx)
-		}
 	}
 }
 

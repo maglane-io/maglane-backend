@@ -16,7 +16,7 @@ func TestRobotsCachePrunesRetiredHostsAndBoundsChurn(t *testing.T) {
 	for i := 0; i < 10000; i++ {
 		robotsCache.Set(fmt.Sprint(i), robotsCacheEntry{}, now.Add(-time.Hour))
 	}
-	robotsCache.Set("active", robotsCacheEntry{fetched: now}, now.Add(time.Hour))
+	robotsCache.Set("active", robotsCacheEntry{}, now.Add(time.Hour))
 	PruneRobotsCache(now)
 	if robotsCache.Len() != 1 {
 		t.Fatalf("retained entries = %d", robotsCache.Len())

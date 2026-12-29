@@ -47,7 +47,6 @@ type ProbeRequest struct {
 // proxies that Maglane's scraper can extract.
 type ProbeResult struct {
 	Accepted     bool
-	ProxyCount   int
 	UniqueIPs    int
 	RejectReason string
 	Transient    bool
@@ -214,19 +213,17 @@ func (p *HTTPProber) Probe(ctx context.Context, probeReq ProbeRequest) ProbeResu
 		return ProbeResult{RejectReason: "probe_binary_body"}
 	}
 
-	proxyCount, uniqueIPs := countValidPublicProxies(string(body), p.minUniqueIPs)
+	uniqueIPs := countPublicProxyIPs(string(body), p.minUniqueIPs)
 	if uniqueIPs < p.minUniqueIPs {
 		return ProbeResult{
 			Accepted:     false,
-			ProxyCount:   proxyCount,
 			UniqueIPs:    uniqueIPs,
 			RejectReason: "probe_no_proxies",
 		}
 	}
 	return ProbeResult{
-		Accepted:   true,
-		ProxyCount: proxyCount,
-		UniqueIPs:  uniqueIPs,
+		Accepted:  true,
+		UniqueIPs: uniqueIPs,
 	}
 }
 
@@ -373,17 +370,24 @@ func isDisallowedProbeContentType(rawHeader string) bool {
 	}
 }
 
-// countValidPublicProxies extracts IPv4 proxies using the same parser and
+// countPublicProxyIPs extracts IPv4 proxies using the same parser and
 // public-only IP filter as Maglane's scraper. It fast-paths literal ip:port
 // lists so large raw files confirm in microseconds without HTML DOM parsing,
 // and falls back to support.GetProxiesOfHTML for HTML tables and split tokens.
-func countValidPublicProxies(rawBody string, targetUniqueIPs int) (proxyCount int, uniqueIPs int) {
+func countPublicProxyIPs(rawBody string, targetUniqueIPs int) int {
 	if targetUniqueIPs <= 0 {
 		targetUniqueIPs = minProbeUniquePublicIPs
 	}
 
-	seenProxies := make(map[string]struct{}, targetUniqueIPs*2)
 	seenIPs := make(map[string]struct{}, targetUniqueIPs)
+	add := func(text string) {
+		for _, proxy := range support.ParseScrapedTextToIPv4Proxies(text) {
+			ip := proxy.GetIp()
+			if support.ValidatePublicOutboundIPLiteral(ip) == nil {
+				seenIPs[ip] = struct{}{}
+			}
+		}
+	}
 
 	// Fast path: scan literal ip:port matches and stop once we reach targetUniqueIPs.
 	remaining := rawBody
@@ -394,34 +398,16 @@ func countValidPublicProxies(rawBody string, targetUniqueIPs int) (proxyCount in
 		}
 		candidate := strings.Join(strings.Fields(remaining[loc[0]:loc[1]]), "")
 		remaining = remaining[loc[1]:]
-		for _, proxy := range support.ParseScrapedTextToIPv4Proxies(candidate) {
-			ip := proxy.GetIp()
-			if support.ValidatePublicOutboundIPLiteral(ip) != nil {
-				continue
-			}
-			key := fmt.Sprintf("%s:%d", ip, proxy.Port)
-			seenProxies[key] = struct{}{}
-			seenIPs[ip] = struct{}{}
-		}
+		add(candidate)
 		if len(seenIPs) >= targetUniqueIPs {
-			return len(seenProxies), len(seenIPs)
+			return len(seenIPs)
 		}
 	}
 
 	// Fallback: full HTML-aware extraction (tables, &colon;, consecutive tokens).
 	extracted := support.GetProxiesOfHTML(rawBody)
-	if len(extracted) == 0 {
-		return len(seenProxies), len(seenIPs)
+	if len(extracted) > 0 {
+		add(strings.Join(extracted, "\n"))
 	}
-	parsed := support.ParseScrapedTextToIPv4Proxies(strings.Join(extracted, "\n"))
-	for _, proxy := range parsed {
-		ip := proxy.GetIp()
-		if support.ValidatePublicOutboundIPLiteral(ip) != nil {
-			continue
-		}
-		key := fmt.Sprintf("%s:%d", ip, proxy.Port)
-		seenProxies[key] = struct{}{}
-		seenIPs[ip] = struct{}{}
-	}
-	return len(seenProxies), len(seenIPs)
+	return len(seenIPs)
 }

@@ -61,9 +61,6 @@ func Setup(ctx context.Context, pace *checkpace.Pacer) (*Runtime, error) {
 }
 
 func (running *Runtime) setup(ctx context.Context) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -122,9 +119,8 @@ func (running *Runtime) setup(ctx context.Context) error {
 		return nil
 	}
 	running.producers.start(maintainRuntimeCaches)
-	config.SetBetweenTime()
 
-	if err := blacklist.Initialize(ctx); err != nil {
+	if err := blacklist.LoadCache(ctx); err != nil {
 		log.Warn("Blacklist initialisation failed", "error", err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -148,54 +144,32 @@ func (running *Runtime) setup(ctx context.Context) error {
 
 	running.producers.start(recoverRedisSynchronization)
 
-	pausedForFailure, inactiveProxies, refreshProxies, cleanupErr := database.CleanupAutoRemovalViolations(ctx)
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if cleanupErr != nil {
-		log.Error("auto-pause cleanup failed", "managed_proxies_paused", pausedForFailure, "error", cleanupErr)
-	} else if pausedForFailure > 0 {
-		log.Info(
-			"Auto-pause cleanup completed",
-			"managed_proxies_paused", pausedForFailure,
-			"inactive_routes", len(inactiveProxies),
-			"refreshed_routes", len(refreshProxies),
-		)
-	}
-	// Batches committed before an error still changed the queue.
-	if len(refreshProxies) > 0 {
-		if err := proxyqueue.PublicProxyQueue.AddToQueue(refreshProxies); err != nil {
-			log.Warn("failed to refresh auto-paused route payloads", "error", err)
+	for _, step := range []struct {
+		name string
+		run  func(context.Context) (int64, []domain.Proxy, []domain.Proxy, error)
+	}{
+		{"auto-pause", database.CleanupAutoRemovalViolations},
+		{"workspace capacity", database.CleanupProxyLimitViolations},
+	} {
+		paused, inactive, refresh, err := step.run(ctx)
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-	}
-	if len(inactiveProxies) > 0 {
-		if err := proxyqueue.PublicProxyQueue.RemoveFromQueue(inactiveProxies); err != nil {
-			log.Warn("failed to remove inactive routes from queue", "error", err)
+		if err != nil {
+			log.Error(step.name+" cleanup failed", "managed_proxies_paused", paused, "error", err)
+		} else if paused > 0 {
+			log.Info(step.name+" cleanup completed", "managed_proxies_paused", paused, "inactive_routes", len(inactive), "refreshed_routes", len(refresh))
 		}
-	}
-
-	capacityPaused, capacityInactiveProxies, capacityRefreshProxies, limitCleanupErr := database.CleanupProxyLimitViolations(ctx)
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if limitCleanupErr != nil {
-		log.Error("workspace capacity cleanup failed", "managed_proxies_paused", capacityPaused, "error", limitCleanupErr)
-	} else if capacityPaused > 0 {
-		log.Info(
-			"Workspace capacity cleanup completed",
-			"managed_proxies_paused", capacityPaused,
-			"inactive_routes", len(capacityInactiveProxies),
-			"refreshed_routes", len(capacityRefreshProxies),
-		)
-	}
-	if len(capacityRefreshProxies) > 0 {
-		if err := proxyqueue.PublicProxyQueue.AddToQueue(capacityRefreshProxies); err != nil {
-			log.Warn("failed to refresh capacity-paused route payloads", "error", err)
+		// Batches committed before an error still changed the queue.
+		if len(refresh) > 0 {
+			if err := proxyqueue.PublicProxyQueue.AddToQueue(refresh); err != nil {
+				log.Warn("failed to refresh paused route payloads", "cleanup", step.name, "error", err)
+			}
 		}
-	}
-	if len(capacityInactiveProxies) > 0 {
-		if err := proxyqueue.PublicProxyQueue.RemoveFromQueue(capacityInactiveProxies); err != nil {
-			log.Warn("failed to remove capacity-paused routes from queue", "error", err)
+		if len(inactive) > 0 {
+			if err := proxyqueue.PublicProxyQueue.RemoveFromQueue(inactive); err != nil {
+				log.Warn("failed to remove inactive routes from queue", "cleanup", step.name, "error", err)
+			}
 		}
 	}
 
@@ -314,9 +288,6 @@ func checkUsagePauseAfter() time.Duration {
 	raw := strings.TrimSpace(os.Getenv(envCheckUsagePauseAfter))
 	if raw == "" {
 		return checkpace.DefaultPauseAfter
-	}
-	if raw == "0" {
-		return 0
 	}
 	value, err := time.ParseDuration(raw)
 	if err != nil || value < 0 {
@@ -442,9 +413,6 @@ func bootstrapStartupQueues(ctx context.Context) error {
 		}
 		return client.Set(leaderCtx, runtimeQueueBootstrapMarker, "ready", 0).Err()
 	})
-	if err == nil {
-		return nil
-	}
 	if errors.Is(err, support.ErrLeaderLockNotAcquired) {
 		log.Info("Skipped startup queue bootstrap on follower instance")
 	}

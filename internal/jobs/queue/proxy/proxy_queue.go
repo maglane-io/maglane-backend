@@ -419,10 +419,6 @@ func (rpq *RedisProxyQueue) RemoveFromQueue(proxies []domain.Proxy) error {
 	return flush()
 }
 
-func (rpq *RedisProxyQueue) GetNextProxy() (domain.Proxy, time.Time, error) {
-	return rpq.GetNextProxyContext(rpq.baseContext())
-}
-
 // GetNextProxyContext waits for a due route, atomically claims its lease and
 // returns its previous scheduled time. The returned QueueLease is mutable and
 // belongs to one worker; renewal and completion must not run concurrently on it.
@@ -997,10 +993,6 @@ func requeueAllWindow(pace *checkpace.Snapshot) time.Duration {
 		return checkpace.FallbackInterval
 	}
 	return min(max(pace.FastestCheckInterval, requeueAllMinimumWindow), checkpace.MaxRouteInterval)
-}
-
-func (rpq *RedisProxyQueue) Close() error {
-	return support.CloseRedisClient()
 }
 
 func parseProxyPopResult(result interface{}) (proxyPopResult, error) {

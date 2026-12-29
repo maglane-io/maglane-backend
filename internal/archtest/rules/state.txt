@@ -12,14 +12,14 @@
 
 app/bootstrap: 3
 app/releases: 1
-app/server: 38
+app/server: 34
 app/version: 2
 auth: 6
 blacklist: 6
 checkerconfig: 4
 config: 17
 database: 4
-domain: 9
+domain: 8
 evidence: 2
 geolite: 18
 instanceid: 2
@@ -29,11 +29,11 @@ jobs/checker/judges: 5
 jobs/queue/proxy: 1
 jobs/queue/sites: 1
 jobs/runtime: 12
-jobs/scraper: 11
+jobs/scraper: 10
 platform/pg: 2
 platform/schema: 1
 readmodel: 7
-rotatingproxy: 10
+rotatingproxy: 8
 security: 6
 support: 17
 support/reputation: 1

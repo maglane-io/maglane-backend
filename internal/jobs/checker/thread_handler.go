@@ -189,10 +189,6 @@ func getAutoThreads(cfg config.Config, snapshot *checkpace.Snapshot) uint32 {
 		requiredThreads = uint64(maxThreads)
 	}
 
-	if requiredThreads > math.MaxUint32 {
-		requiredThreads = math.MaxUint32
-	}
-
 	return uint32(requiredThreads)
 }
 

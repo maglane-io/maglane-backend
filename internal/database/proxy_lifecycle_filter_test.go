@@ -9,6 +9,7 @@ import (
 
 	"maglane/internal/api/dto"
 	"maglane/internal/domain"
+	testdb "maglane/internal/testkit/db"
 )
 
 func TestProxyLifecycleFilters(t *testing.T) {
@@ -20,7 +21,7 @@ func TestProxyLifecycleFilters(t *testing.T) {
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatal(err)
 	}
-	createTestWorkspaceForUser(t, db, user)
+	testdb.CreateWorkspaceForUser(t, db, user)
 	ids := map[string][]uint{}
 	for _, state := range []string{"active", "paused", "archived"} {
 		for _, alive := range []bool{true, false} {
@@ -62,13 +63,13 @@ func TestProxyLifecycleFilters(t *testing.T) {
 				t.Fatalf("combined filters: rows=%+v total=%d", rows, total)
 			}
 
-			deletedIDs, err := collectProxyIDsForDeletion(user.ID, dto.DeleteSettings{Filter: true, State: state})
+			deletedIDs, err := collectProxyIDsForDeletion(user.ID, dto.DeleteSettings{ProxySelection: dto.ProxySelection{Filter: true, State: state}})
 			sort.Slice(deletedIDs, func(i, j int) bool { return deletedIDs[i] < deletedIDs[j] })
 			if err != nil || !reflect.DeepEqual(deletedIDs, ids[state]) {
 				t.Fatalf("delete selection: ids=%v err=%v", deletedIDs, err)
 			}
 			var exported []uint
-			err = StreamProxiesForExport(context.Background(), user.ID, dto.ExportSettings{Filter: true, State: state}, 1, func(batch []domain.Proxy) error {
+			err = StreamProxiesForExport(context.Background(), user.ID, dto.ExportSettings{ProxySelection: dto.ProxySelection{Filter: true, State: state}}, 1, func(batch []domain.Proxy) error {
 				for _, proxy := range batch {
 					exported = append(exported, uint(proxy.ID))
 				}
@@ -95,13 +96,13 @@ func TestProxyLifecycleFilters(t *testing.T) {
 			t.Fatalf("alive rows=%d total=%d, want 2", len(rows), total)
 		}
 		want := append(append([]uint{}, ids["paused"]...), ids["archived"]...)
-		selected, err := collectProxyIDsForDeletion(user.ID, dto.DeleteSettings{Filter: true, States: states})
+		selected, err := collectProxyIDsForDeletion(user.ID, dto.DeleteSettings{ProxySelection: dto.ProxySelection{Filter: true, States: states}})
 		sort.Slice(selected, func(i, j int) bool { return selected[i] < selected[j] })
 		if err != nil || !reflect.DeepEqual(selected, want) {
 			t.Fatalf("delete ids=%v err=%v", selected, err)
 		}
 		var exported []uint
-		err = StreamProxiesForExport(context.Background(), user.ID, dto.ExportSettings{Filter: true, States: states}, 2, func(batch []domain.Proxy) error {
+		err = StreamProxiesForExport(context.Background(), user.ID, dto.ExportSettings{ProxySelection: dto.ProxySelection{Filter: true, States: states}}, 2, func(batch []domain.Proxy) error {
 			for _, proxy := range batch {
 				exported = append(exported, uint(proxy.ID))
 			}

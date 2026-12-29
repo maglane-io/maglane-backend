@@ -12,7 +12,7 @@ import (
 // recreates a snapshot row. The table, its workspace foreign key and the
 // partial lease index come from the domain.DashboardSnapshot model.
 func EnsureDashboardSnapshotSchema(db *gorm.DB) error {
-	if !pg.IsPostgresDialector(db) {
+	if !pg.IsPostgresDialect(db) {
 		return nil
 	}
 	return db.Exec(`CREATE SEQUENCE IF NOT EXISTS dashboard_lease_epoch_seq`).Error

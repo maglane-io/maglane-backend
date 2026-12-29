@@ -11,15 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"maglane/internal/account"
 	"maglane/internal/api/dto"
-	"maglane/internal/database"
 	"maglane/internal/domain"
 	"maglane/internal/platform/pg"
 	"maglane/internal/support"
-
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 )
 
 func TestForgotPassword_GenericSuccessAndEmailSentForExistingUser(t *testing.T) {
@@ -192,7 +187,6 @@ func TestForgotPassword_GenericSuccessForUnknownUser(t *testing.T) {
 
 func TestForgotPassword_RateLimitsByEmailAcrossIPs(t *testing.T) {
 	setupPasswordResetTestDB(t)
-	resetAuthRateLimitsForTest(t)
 	t.Setenv(envAuthForgotPasswordPerEmail, "1")
 
 	hashedPassword, err := support.HashPassword("current-password")
@@ -252,20 +246,18 @@ func TestForgotPassword_RateLimitsByEmailAcrossIPs(t *testing.T) {
 	}
 }
 
-func TestResetPasswordWithToken_ChangesPasswordAndDeletesTokens(t *testing.T) {
-	setupPasswordResetTestDB(t)
-
+func seedPasswordReset(t *testing.T, email, rawToken string) domain.User {
+	t.Helper()
 	oldHash, err := support.HashPassword("old-password")
 	if err != nil {
 		t.Fatalf("hash password: %v", err)
 	}
 
-	user := domain.User{Email: "reset-rate@example.com", Password: oldHash, Role: "user"}
+	user := domain.User{Email: email, Password: oldHash, Role: "user"}
 	if err := pg.DB.Create(&user).Error; err != nil {
 		t.Fatalf("create user: %v", err)
 	}
 
-	rawToken := "plain-reset-token"
 	if err := pg.DB.Create(&domain.PasswordResetToken{
 		UserID:    user.ID,
 		TokenHash: hashPasswordResetToken(rawToken),
@@ -273,6 +265,14 @@ func TestResetPasswordWithToken_ChangesPasswordAndDeletesTokens(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("create reset token: %v", err)
 	}
+	return user
+}
+
+func TestResetPasswordWithToken_ChangesPasswordAndDeletesTokens(t *testing.T) {
+	setupPasswordResetTestDB(t)
+
+	rawToken := "plain-reset-token"
+	user := seedPasswordReset(t, "reset-rate@example.com", rawToken)
 
 	previousRevoke := revokeUserSessions
 	revokeUserSessions = func(userID uint) error { return nil }
@@ -304,24 +304,8 @@ func TestResetPasswordWithToken_ChangesPasswordAndDeletesTokens(t *testing.T) {
 func TestResetPasswordWithToken_RollsBackWhenSessionRevocationFails(t *testing.T) {
 	setupPasswordResetTestDB(t)
 
-	oldHash, err := support.HashPassword("old-password")
-	if err != nil {
-		t.Fatalf("hash password: %v", err)
-	}
-
-	user := domain.User{Email: "reset@example.com", Password: oldHash, Role: "user"}
-	if err := pg.DB.Create(&user).Error; err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-
 	rawToken := "rollback-reset-token"
-	if err := pg.DB.Create(&domain.PasswordResetToken{
-		UserID:    user.ID,
-		TokenHash: hashPasswordResetToken(rawToken),
-		ExpiresAt: time.Now().Add(30 * time.Minute),
-	}).Error; err != nil {
-		t.Fatalf("create reset token: %v", err)
-	}
+	user := seedPasswordReset(t, "reset@example.com", rawToken)
 
 	previousRevoke := revokeUserSessions
 	revokeUserSessions = func(userID uint) error { return errors.New("redis down") }
@@ -329,7 +313,7 @@ func TestResetPasswordWithToken_RollsBackWhenSessionRevocationFails(t *testing.T
 		revokeUserSessions = previousRevoke
 	})
 
-	_, err = resetPasswordWithToken(rawToken, "New-password-123")
+	_, err := resetPasswordWithToken(rawToken, "New-password-123")
 	if !errors.Is(err, errRevokeActiveSessions) {
 		t.Fatalf("expected errRevokeActiveSessions, got %v", err)
 	}
@@ -353,27 +337,10 @@ func TestResetPasswordWithToken_RollsBackWhenSessionRevocationFails(t *testing.T
 
 func TestResetPassword_RateLimitsByResolvedEmailAcrossIPs(t *testing.T) {
 	setupPasswordResetTestDB(t)
-	resetAuthRateLimitsForTest(t)
 	t.Setenv(envAuthResetPasswordPerEmail, "1")
 
-	oldHash, err := support.HashPassword("old-password")
-	if err != nil {
-		t.Fatalf("hash password: %v", err)
-	}
-
-	user := domain.User{Email: "reset@example.com", Password: oldHash, Role: "user"}
-	if err := pg.DB.Create(&user).Error; err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-
 	rawToken := "rate-limited-reset-token"
-	if err := pg.DB.Create(&domain.PasswordResetToken{
-		UserID:    user.ID,
-		TokenHash: hashPasswordResetToken(rawToken),
-		ExpiresAt: time.Now().Add(30 * time.Minute),
-	}).Error; err != nil {
-		t.Fatalf("create reset token: %v", err)
-	}
+	user := seedPasswordReset(t, "reset@example.com", rawToken)
 
 	restore := stubPasswordResetConfigForTests(t)
 	defer restore()
@@ -427,26 +394,7 @@ func TestResetPassword_RateLimitsByResolvedEmailAcrossIPs(t *testing.T) {
 func setupPasswordResetTestDB(t *testing.T) {
 	t.Helper()
 	resetAuthRateLimitsForTest(t)
-
-	prevDB := pg.DB
-	t.Cleanup(func() {
-		pg.DB = prevDB
-	})
-
-	dsn := "file:" + t.Name() + "?mode=memory&cache=shared"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
-
-	if _, err := database.SetupDB(func(cfg *database.Config) {
-		cfg.ExistingDB = db
-		cfg.AutoMigrate = true
-		cfg.Migrations = []any{domain.User{}, domain.PasswordResetToken{}, domain.EmailOutbox{}}
-		cfg.SeedDefaults = false
-	}); err != nil {
-		t.Fatalf("setup db: %v", err)
-	}
+	setupAccountTestDB(t, domain.User{}, domain.PasswordResetToken{}, domain.EmailOutbox{})
 }
 
 func stubPasswordResetConfigForTests(t *testing.T) func() {
@@ -456,9 +404,6 @@ func stubPasswordResetConfigForTests(t *testing.T) func() {
 	previousResetConfig := readPasswordResetConfigFn
 	previousBuildURL := buildPasswordResetURLFn
 	previousQueueEmail := queueEmailFn
-	previousGetUserByEmail := getUserByEmailFn
-	previousCreateToken := createPasswordResetToken
-	previousDeleteTokens := deleteResetTokensForUser
 	previousNow := nowFn
 
 	readEmailConfigFn = func() (support.EmailConfig, error) {
@@ -476,10 +421,6 @@ func stubPasswordResetConfigForTests(t *testing.T) func() {
 	buildPasswordResetURLFn = func(cfg support.PasswordResetConfig, token string) (string, error) {
 		return "https://app.example/reset-password?token=" + token, nil
 	}
-	queueEmailFn = previousQueueEmail
-	getUserByEmailFn = account.GetUserByEmail
-	createPasswordResetToken = account.CreatePasswordResetToken
-	deleteResetTokensForUser = account.DeletePasswordResetTokensForUser
 	nowFn = time.Now
 
 	return func() {
@@ -487,9 +428,6 @@ func stubPasswordResetConfigForTests(t *testing.T) func() {
 		readPasswordResetConfigFn = previousResetConfig
 		buildPasswordResetURLFn = previousBuildURL
 		queueEmailFn = previousQueueEmail
-		getUserByEmailFn = previousGetUserByEmail
-		createPasswordResetToken = previousCreateToken
-		deleteResetTokensForUser = previousDeleteTokens
 		nowFn = previousNow
 	}
 }

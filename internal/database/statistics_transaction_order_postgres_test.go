@@ -81,7 +81,7 @@ func TestStatisticsLatestWaitDoesNotPinImportUsagePostgres(t *testing.T) {
 	stat.CreatedAt, stat.EventID, stat.Attempt = now.Add(time.Second), "2-0", 2
 	done := make(chan error, 1)
 	go func() { done <- InsertProxyStatistics(ctx, []domain.ProxyStatistic{stat}, 1) }()
-	waitForStatisticsLatestBlock(t, db, holderPID)
+	waitForStatisticsBlockedPID(t, db, holderPID, `INSERT INTO "proxy_latest_statistics"%`)
 	// This is the real import path, including the subscription capacity lock,
 	// derived rows and authoritative route-count update. It must complete while
 	// the earlier checker transaction is still stalled on a latest row.
@@ -130,24 +130,6 @@ func TestStatisticsLatestWaitDoesNotPinImportUsagePostgres(t *testing.T) {
 	if err := db.First(&usage, "workspace_id=?", a.ID).Error; err != nil || usage.ActiveRoutes != 2 || usage.PeakActiveRoutes != 1_000_000 {
 		t.Fatalf("tail check delta overwrote authoritative capacity: %+v err=%v", usage, err)
 	}
-}
-
-func waitForStatisticsLatestBlock(t *testing.T, db *gorm.DB, holderPID int) {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		var waiting int64
-		if err := db.Raw(`SELECT count(*) FROM pg_stat_activity
-WHERE datname=current_database() AND ?=ANY(pg_blocking_pids(pid))
-AND query LIKE 'INSERT INTO "proxy_latest_statistics"%'`, holderPID).Scan(&waiting).Error; err != nil {
-			t.Fatal(err)
-		}
-		if waiting > 0 {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("statistics transaction did not reach the held latest row")
 }
 
 func TestStatisticsTailUsageFailureRollsBackAllEffectsPostgres(t *testing.T) {

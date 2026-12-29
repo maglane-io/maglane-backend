@@ -5,47 +5,19 @@ import (
 	"testing"
 )
 
-func TestNormalizeProxyListColumns_PreservesCheckNow(t *testing.T) {
-	columns := NormalizeProxyListColumns([]string{"alive", "check_now", "actions"})
-
-	if len(columns) != 3 {
-		t.Fatalf("len(columns) = %d, want 3", len(columns))
-	}
-	if columns[1] != "check_now" {
-		t.Fatalf("columns[1] = %q, want check_now", columns[1])
-	}
-}
-
-func TestNormalizeProxyListColumns_PreservesTags(t *testing.T) {
-	columns := NormalizeProxyListColumns([]string{"alive", "ip_port", "tags", "actions"})
-
-	if len(columns) != 4 {
-		t.Fatalf("len(columns) = %d, want 4", len(columns))
-	}
-	if columns[2] != "tags" {
-		t.Fatalf("columns[2] = %q, want tags", columns[2])
-	}
-}
-
-func TestNormalizeScrapeSourceListColumns_PreservesScrapeNow(t *testing.T) {
-	columns := NormalizeScrapeSourceListColumns([]string{"url", "scrape_now", "actions"})
-
-	if len(columns) != 3 {
-		t.Fatalf("len(columns) = %d, want 3", len(columns))
-	}
-	if columns[1] != "scrape_now" {
-		t.Fatalf("columns[1] = %q, want scrape_now", columns[1])
-	}
-}
-
-func TestNormalizeScrapeSourceListColumns_PreservesAliveCount(t *testing.T) {
-	columns := NormalizeScrapeSourceListColumns([]string{"url", "alive_count", "actions"})
-
-	if len(columns) != 3 {
-		t.Fatalf("len(columns) = %d, want 3", len(columns))
-	}
-	if columns[1] != "alive_count" {
-		t.Fatalf("columns[1] = %q, want alive_count", columns[1])
+func TestNormalizeColumnsPreservesSelections(t *testing.T) {
+	for _, tc := range []struct {
+		normalize func([]string) []string
+		want      []string
+	}{
+		{NormalizeProxyListColumns, []string{"alive", "check_now", "actions"}},
+		{NormalizeProxyListColumns, []string{"alive", "ip_port", "tags", "actions"}},
+		{NormalizeScrapeSourceListColumns, []string{"url", "scrape_now", "actions"}},
+		{NormalizeScrapeSourceListColumns, []string{"url", "alive_count", "actions"}},
+	} {
+		if got := tc.normalize(slices.Clone(tc.want)); !slices.Equal(got, tc.want) {
+			t.Errorf("columns = %v, want %v", got, tc.want)
+		}
 	}
 }
 

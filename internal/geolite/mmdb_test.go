@@ -26,10 +26,10 @@ func writeTestDatabases(t *testing.T, dir, country string) {
 
 func testDatabases(country string) map[string][]byte {
 	return map[string][]byte{
-		GeoLiteCountryFileName: testMMDB("GeoLite2-Country", map[string]any{
+		geoLiteCountryFilename: testMMDB("GeoLite2-Country", map[string]any{
 			"country": map[string]any{"iso_code": "XX", "names": map[string]any{"en": country}},
 		}),
-		GeoLiteASNFileName: testMMDB("GeoLite2-ASN", map[string]any{
+		geoLiteASNFilename: testMMDB("GeoLite2-ASN", map[string]any{
 			"autonomous_system_number":       uint32(63949),
 			"autonomous_system_organization": "Example Hosting",
 		}),

@@ -1,7 +1,11 @@
 package testdb
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"testing"
 
 	"gorm.io/gorm"
 )
@@ -22,4 +26,45 @@ WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p') AND NOT c.relispa
 		return errors.New("testdb: the current schema has no tables to analyze")
 	}
 	return db.Exec("ANALYZE " + tables).Error
+}
+
+// ExplainProxyRead runs the production read with EXPLAIN ANALYZE and returns its root plan.
+func ExplainProxyRead(t *testing.T, db *gorm.DB, name, query string) map[string]any {
+	t.Helper()
+	var encoded string
+	if err := db.Raw("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query).Row().Scan(&encoded); err != nil {
+		t.Fatal(err)
+	}
+	WriteProxyReadEvidence(t, name, []byte(encoded))
+	var documents []map[string]any
+	if err := json.Unmarshal([]byte(encoded), &documents); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%s execution_ms=%v", name, documents[0]["Execution Time"])
+	return documents[0]["Plan"].(map[string]any)
+}
+
+// VisitPlan visits each PostgreSQL plan node in depth-first order.
+func VisitPlan(node map[string]any, visit func(map[string]any)) {
+	visit(node)
+	if children, ok := node["Plans"].([]any); ok {
+		for _, child := range children {
+			VisitPlan(child.(map[string]any), visit)
+		}
+	}
+}
+
+// WriteProxyReadEvidence saves query evidence when an output directory is configured.
+func WriteProxyReadEvidence(t testing.TB, name string, data []byte) {
+	t.Helper()
+	dir := os.Getenv("MAGLANE_TEST_PROXY_READ_EVIDENCE_DIR")
+	if dir == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), append(data, '\n'), 0644); err != nil {
+		t.Fatal(err)
+	}
 }

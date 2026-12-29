@@ -47,7 +47,7 @@ func (RotatingProxy) TableName() string {
 
 func (rp *RotatingProxy) BeforeSave(_ *gorm.DB) error {
 	if strings.TrimSpace(rp.InstanceID) == "" {
-		rp.InstanceID = defaultInstanceID()
+		rp.InstanceID = instanceid.Get()
 	}
 	if strings.TrimSpace(rp.InstanceName) == "" {
 		rp.InstanceName = rp.InstanceID
@@ -94,8 +94,4 @@ func (rp *RotatingProxy) AfterFind(_ *gorm.DB) error {
 	}
 	rp.AuthPassword = password
 	return nil
-}
-
-func defaultInstanceID() string {
-	return instanceid.Get()
 }

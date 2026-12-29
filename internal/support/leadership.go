@@ -144,19 +144,17 @@ func tryAcquireLeaderSession(ctx context.Context, client *redis.Client, key stri
 		return nil, ErrLeaderLockNotAcquired
 	}
 
+	return startLeaderSession(ctx, client, key, value, ttl), nil
+}
+
+func startLeaderSession(ctx context.Context, client *redis.Client, key, value string, ttl time.Duration) *leaderSession {
 	sessionCtx, cancel := context.WithCancel(ctx)
 	session := &leaderSession{
-		client:    client,
-		key:       key,
-		value:     value,
-		ttl:       ttl,
-		ctx:       sessionCtx,
-		cancel:    cancel,
-		stopRenew: make(chan struct{}),
+		client: client, key: key, value: value, ttl: ttl,
+		ctx: sessionCtx, cancel: cancel,
 	}
 	go session.renewLoop()
-
-	return session, nil
+	return session
 }
 
 type leaderSession struct {
@@ -166,7 +164,6 @@ type leaderSession struct {
 	ttl       time.Duration
 	ctx       context.Context
 	cancel    context.CancelFunc
-	stopRenew chan struct{}
 	closeOnce sync.Once
 }
 
@@ -189,18 +186,7 @@ func acquireLeaderSession(ctx context.Context, client *redis.Client, key string,
 		}
 
 		if ok {
-			sessionCtx, cancel := context.WithCancel(ctx)
-			session := &leaderSession{
-				client:    client,
-				key:       key,
-				value:     value,
-				ttl:       ttl,
-				ctx:       sessionCtx,
-				cancel:    cancel,
-				stopRenew: make(chan struct{}),
-			}
-			go session.renewLoop()
-			return session, nil
+			return startLeaderSession(ctx, client, key, value, ttl), nil
 		}
 
 		select {
@@ -228,7 +214,6 @@ func acquireLeaderLock(ctx context.Context, client *redis.Client, key, value str
 func (ls *leaderSession) Close() {
 	ls.closeOnce.Do(func() {
 		ls.cancel()
-		close(ls.stopRenew)
 		if err := ls.releaseLock(); err != nil {
 			log.Warn("leader lock: release failed", "key", ls.key, "error", err)
 		}
@@ -236,21 +221,12 @@ func (ls *leaderSession) Close() {
 }
 
 func (ls *leaderSession) renewLoop() {
-	interval := ls.ttl / defaultRenewalFraction
-	if interval <= 0 {
-		interval = minRenewalInterval
-	}
-	if interval < minRenewalInterval {
-		interval = minRenewalInterval
-	}
-
+	interval := max(minRenewalInterval, ls.ttl/defaultRenewalFraction)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	for {
 		select {
-		case <-ls.stopRenew:
-			return
 		case <-ls.ctx.Done():
 			return
 		case <-ticker.C:

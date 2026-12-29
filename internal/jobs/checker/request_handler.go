@@ -86,9 +86,6 @@ func proxyCheckRequestContext(ctx context.Context, proxyToCheck domain.Proxy, ju
 	return html, nil
 }
 
-func CheckForValidResponse(html string, regex string) bool {
-	return checkForValidResponseWithHeaders(html, regex, nil)
-}
 func checkForValidResponseWithHeaders(html string, regex string, headers []string) bool {
 	if strings.EqualFold(regex, "default") {
 		html = strings.ReplaceAll(html, "_", "-")

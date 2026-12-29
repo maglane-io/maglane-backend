@@ -5,15 +5,16 @@ import (
 	"testing"
 )
 
-func TestDefaultInstanceID_UsesSharedInstanceIdentity(t *testing.T) {
-	t.Setenv("MAGLANE_INSTANCE_ID", "")
-	t.Setenv("MAGLANE_INSTANCE_ID_FILE", t.TempDir()+"/instance_id")
+func TestRotatingProxyBeforeSaveUsesInstanceIdentity(t *testing.T) {
+	t.Setenv("MAGLANE_INSTANCE_ID", "test-rotator")
 	instanceid.ResetForTests()
 	t.Cleanup(instanceid.ResetForTests)
 
-	got := defaultInstanceID()
-	want := instanceid.Get()
-	if got != want {
-		t.Fatalf("defaultInstanceID() = %q, want shared instance id %q", got, want)
+	var proxy RotatingProxy
+	if err := proxy.BeforeSave(nil); err != nil {
+		t.Fatal(err)
+	}
+	if proxy.InstanceID != "test-rotator" || proxy.InstanceName != "test-rotator" {
+		t.Fatalf("instance ID = %q, name = %q", proxy.InstanceID, proxy.InstanceName)
 	}
 }

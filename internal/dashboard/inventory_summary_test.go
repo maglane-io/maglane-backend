@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"maglane/internal/domain"
+	testdb "maglane/internal/testkit/db"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -165,7 +166,7 @@ func TestDashboardInventorySummarySharedScanPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	var scans int
-	visitProxyReadPlan(plans[0].Plan, func(node map[string]any) {
+	testdb.VisitPlan(plans[0].Plan, func(node map[string]any) {
 		if node["Relation Name"] == "user_proxy_filter_indexes" {
 			scans++
 			if loops, _ := node["Actual Loops"].(float64); loops > 4 {

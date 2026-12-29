@@ -119,7 +119,7 @@ func TestStatisticsMemoryPrefixCommitSurvivesSuffixFailure(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if _, flushed := flushProxyStatisticsContext(context.Background(), &buffer); flushed || len(buffer) != 5 {
+			if flushed := flushProxyStatisticsContext(context.Background(), &buffer); flushed || len(buffer) != 5 {
 				t.Fatalf("failed suffix buffer=%d flushed=%t", len(buffer), flushed)
 			}
 			if buffer[0].ResponseBody != "input-625" || original[0].ResponseBody != "" || original[0].CheckEvidence != nil {
@@ -130,7 +130,7 @@ func TestStatisticsMemoryPrefixCommitSurvivesSuffixFailure(t *testing.T) {
 				want--
 			}
 			assertStatisticsEffects(t, db, want, 8)
-			if _, flushed := flushProxyStatisticsContext(context.Background(), &buffer); !flushed || len(buffer) != 0 {
+			if !flushProxyStatisticsContext(context.Background(), &buffer) || len(buffer) != 0 {
 				t.Fatal("failed memory suffix did not recover")
 			}
 			assertStatisticsEffects(t, db, want+5, 8)
@@ -166,14 +166,14 @@ func TestStatisticsPrefixSharesDeadlineAndRetainsCanceledSuffix(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, flushed := flushProxyStatisticsContext(ctx, &buffer); flushed || len(buffer) != 5 {
+	if flushed := flushProxyStatisticsContext(ctx, &buffer); flushed || len(buffer) != 5 {
 		t.Fatalf("canceled suffix buffer=%d flushed=%t", len(buffer), flushed)
 	}
 	if len(deadlines) != 2 || !deadlines[0].Equal(deadlines[1]) || !prepareDeadline.Equal(deadlines[0]) {
 		t.Fatalf("chunking reset the flush deadline: prepare=%v transactions=%v", prepareDeadline, deadlines)
 	}
 	assertStatisticsEffects(t, db, 625, 8)
-	if _, flushed := flushProxyStatisticsContext(context.Background(), &buffer); !flushed {
+	if !flushProxyStatisticsContext(context.Background(), &buffer) {
 		t.Fatal("canceled suffix did not recover")
 	}
 	assertStatisticsEffects(t, db, 630, 8)
@@ -193,7 +193,7 @@ func TestStatisticsOversizedEventRemainsAtomic(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, flushed := flushProxyStatisticsContext(context.Background(), &buffer); !flushed {
+	if !flushProxyStatisticsContext(context.Background(), &buffer) {
 		t.Fatal("indivisible events did not persist")
 	}
 	if fmt.Sprint(historyCreates) != "[1 1]" {

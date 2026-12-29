@@ -42,9 +42,9 @@ func TestCheckerEvidencePrunePageBoundsPopulatedInventoryPostgres(t *testing.T) 
 		// sorts first in the primary key (workspace_id, config_id, proxy_id, protocol_id).
 		if i == 0 {
 			firstWorkspaceID = w.ID
-			obsoleteID = ensureTestConfigID(t, db, w.ID, "archived")
+			obsoleteID = testdb.EnsureConfigID(t, db, w.ID, "archived")
 		}
-		ensureTestWorkspaceConfigIDs(t, db, &w)
+		testdb.EnsureWorkspaceConfigIDs(t, db, &w)
 	}
 	var foreignKeys []struct{ TableName, ConstraintName, Definition string }
 	if err := db.Raw(`SELECT c.conrelid::regclass::text AS table_name, c.conname AS constraint_name,

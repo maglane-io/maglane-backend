@@ -10,23 +10,16 @@ import (
 	"maglane/internal/domain"
 	"maglane/internal/platform/pg"
 	"maglane/internal/platform/schema"
-	"maglane/internal/security"
+	testdb "maglane/internal/testkit/db"
 
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
 func setupProxyTagTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	t.Setenv("PROXY_ENCRYPTION_KEY", "proxy-tag-test-key")
-	security.ResetProxyCipherForTests()
-	t.Cleanup(security.ResetProxyCipherForTests)
-
+	testdb.UseProxyEncryptionKey(t)
 	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared&_fk=1", t.Name())
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open tag test database: %v", err)
-	}
+	db := testdb.OpenUnmigratedSQLite(t, dsn, &gorm.Config{})
 	if err := schema.ConfigureWorkspaceJoinTables(db); err != nil {
 		t.Fatalf("configure workspace join tables: %v", err)
 	}
@@ -58,7 +51,7 @@ func TestProxyTagFiltersUseAnyMatchAndSearchIncludesNumericNames(t *testing.T) {
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	createTestWorkspaceForUser(t, db, user)
+	testdb.CreateWorkspaceForUser(t, db, user)
 
 	proxies := []domain.Proxy{
 		{Port: 8080, Country: "DE", EstimatedType: "residential"},
@@ -137,7 +130,7 @@ func TestProxyTagsAreWorkspaceOwnedAndManyToMany(t *testing.T) {
 		t.Fatalf("create users: %v", err)
 	}
 	for _, user := range users {
-		createTestWorkspaceForUser(t, db, user)
+		testdb.CreateWorkspaceForUser(t, db, user)
 	}
 
 	proxy := domain.Proxy{Port: 8080, Country: "N/A", EstimatedType: "N/A"}

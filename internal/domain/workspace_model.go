@@ -84,23 +84,6 @@ type Workspace struct {
 	UpdatedAt time.Time `gorm:"autoUpdateTime"`
 }
 
-func (workspace Workspace) GetProtocolMap() map[string]int {
-	protocols := make(map[string]int)
-	if workspace.HTTPProtocol {
-		protocols["http"] = 1
-	}
-	if workspace.HTTPSProtocol {
-		protocols["https"] = 2
-	}
-	if workspace.SOCKS4Protocol {
-		protocols["socks4"] = 3
-	}
-	if workspace.SOCKS5Protocol {
-		protocols["socks5"] = 4
-	}
-	return protocols
-}
-
 func (workspace Workspace) ToUserSettings(judges []dto.SimpleWorkspaceJudge, sources []string, preference WorkspaceMemberPreference) dto.UserSettings {
 	checker := workspace.DefaultCheckerSettings()
 	return dto.UserSettings{
@@ -118,9 +101,9 @@ func (workspace Workspace) ToUserSettings(judges []dto.SimpleWorkspaceJudge, sou
 		FailureAction:              workspace.EffectiveFailureAction(),
 		SimpleUserJudges:           judges,
 		ScrapingSources:            sources,
-		ProxyListColumns:           NormalizeProxyListColumns(preference.ProxyListColumns.Clone()),
-		ScrapeSourceProxyColumns:   NormalizeScrapeSourceProxyColumns(preference.ScrapeSourceProxyColumns.Clone()),
-		ScrapeSourceListColumns:    NormalizeScrapeSourceListColumns(preference.ScrapeSourceListColumns.Clone()),
+		ProxyListColumns:           NormalizeProxyListColumns(preference.ProxyListColumns),
+		ScrapeSourceProxyColumns:   NormalizeScrapeSourceProxyColumns(preference.ScrapeSourceProxyColumns),
+		ScrapeSourceListColumns:    NormalizeScrapeSourceListColumns(preference.ScrapeSourceListColumns),
 	}
 }
 

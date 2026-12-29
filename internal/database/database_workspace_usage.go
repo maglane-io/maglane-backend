@@ -195,7 +195,7 @@ FROM locked
 WHERE wup.workspace_id = locked.workspace_id
   AND wup.period_start = ?
 RETURNING wup.workspace_id
-`, pg.UintArrayLiteral(wsIDs), pg.Uint64ArrayLiteral(deltaValues), periodStart, periodStart).Scan(&updated).Error; err != nil {
+`, pg.UintArrayLiteral(wsIDs), pg.UintArrayLiteral(deltaValues), periodStart, periodStart).Scan(&updated).Error; err != nil {
 		return err
 	}
 	if len(updated) == len(wsIDs) {
@@ -220,17 +220,6 @@ type WorkspaceManagedTrafficSample struct {
 	Requests    uint64
 	Bytes       uint64
 	RecordedAt  time.Time
-}
-
-// RecordWorkspaceManagedTraffic adds one already-aggregated rotator usage
-// sample. The batch form is preferred by the runtime flusher.
-func RecordWorkspaceManagedTraffic(ctx context.Context, workspaceID uint, requests, bytes uint64, recordedAt time.Time) error {
-	return RecordWorkspaceManagedTrafficBatch(ctx, []WorkspaceManagedTrafficSample{{
-		WorkspaceID: workspaceID,
-		Requests:    requests,
-		Bytes:       bytes,
-		RecordedAt:  recordedAt,
-	}})
 }
 
 // RecordWorkspaceManagedTrafficBatch writes aggregate deltas for any number of

@@ -56,7 +56,16 @@ func TestRuntimeEnvironmentIndicatesProduction_RecognizesCommonEnvs(t *testing.T
 	t.Setenv(envGoEnvironment, "")
 	t.Setenv(envMaglaneEnvironment, "prod")
 
-	if !runtimeEnvironmentIndicatesProduction() {
+	if !RuntimeEnvironmentIndicatesProduction() {
 		t.Fatal("expected MAGLANE_ENV=prod to be recognized as production")
+	}
+}
+
+func TestPlaceholderSecretNormalization(t *testing.T) {
+	if !IsPlaceholderSecret("  Your_JWT-Secret! ", "yourjwtsecret") {
+		t.Fatal("case and punctuation hid a placeholder")
+	}
+	if IsPlaceholderSecret("your-jwt-secret", "yourproxyencryptionkey") {
+		t.Fatal("matched a placeholder for a different setting")
 	}
 }

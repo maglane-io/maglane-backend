@@ -38,7 +38,7 @@ func (h redisCommandHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook 
 
 func sharedConfigServer(t *testing.T) (*miniredis.Miniredis, *redis.Client) {
 	t.Helper()
-	withTempSettingsWorkingDir(t)
+	t.Chdir(t.TempDir())
 	resetConfigAfterTest(t)
 	server := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
@@ -270,7 +270,7 @@ func TestSaveSucceedsOnceSharedEvenIfTheLocalFileCannotBeReplaced(t *testing.T) 
 }
 
 func TestSaveWithoutRedisFailsWhenTheLocalFileCannotBeReplaced(t *testing.T) {
-	withTempSettingsWorkingDir(t)
+	t.Chdir(t.TempDir())
 	resetConfigAfterTest(t)
 	if err := SetConfig(configWithTimeout(55)); err != nil {
 		t.Fatal(err)
@@ -304,7 +304,7 @@ var statusUpdates = map[string]struct {
 func TestStatusUpdateKeepsConcurrentAdminSave(t *testing.T) {
 	for name, status := range statusUpdates {
 		t.Run(name, func(t *testing.T) {
-			withTempSettingsWorkingDir(t)
+			t.Chdir(t.TempDir())
 			resetConfigAfterTest(t)
 			if err := SetConfig(configWithTimeout(55)); err != nil {
 				t.Fatal(err)

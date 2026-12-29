@@ -35,21 +35,21 @@ func TestHTTPSourceFetchAndLimits(t *testing.T) {
 	if err != nil || body != "8.8.8.8:8080" {
 		t.Fatalf("body=%q err=%v", body, err)
 	}
-	if _, err := ScraperRequest(server.URL+"/error", time.Second); err == nil {
+	if _, err := ScraperRequestContext(context.Background(), server.URL+"/error", domain.ScrapeFetchHTTP, time.Second); err == nil {
 		t.Fatal("HTTP error treated as success")
 	}
 	t.Setenv(envScraperFallbackMaxBodyBytes, "20")
-	if _, err := ScraperRequest(server.URL+"/large", time.Second); !errors.Is(err, support.ErrResponseBodyTooLarge) {
+	if _, err := ScraperRequestContext(context.Background(), server.URL+"/large", domain.ScrapeFetchHTTP, time.Second); !errors.Is(err, support.ErrResponseBodyTooLarge) {
 		t.Fatalf("size limit: %v", err)
 	}
-	if _, err := ScraperRequest(server.URL+"/slow", 20*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := ScraperRequestContext(context.Background(), server.URL+"/slow", domain.ScrapeFetchHTTP, 20*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("timeout: %v", err)
 	}
 }
 
 func TestHTTPRejectsPrivateNetwork(t *testing.T) {
 	t.Setenv("ALLOW_PRIVATE_NETWORK_EGRESS", "false")
-	if _, err := ScraperRequest("http://127.0.0.1/internal", time.Second); !errors.Is(err, support.ErrUnsafeOutboundTarget) {
+	if _, err := ScraperRequestContext(context.Background(), "http://127.0.0.1/internal", domain.ScrapeFetchHTTP, time.Second); !errors.Is(err, support.ErrUnsafeOutboundTarget) {
 		t.Fatalf("unsafe target was allowed: %v", err)
 	}
 }
@@ -92,7 +92,7 @@ func TestScrapeRetryAfter(t *testing.T) {
 	}))
 	defer server.Close()
 	before := time.Now()
-	_, err := ScraperRequest(server.URL, time.Second)
+	_, err := ScraperRequestContext(context.Background(), server.URL, domain.ScrapeFetchHTTP, time.Second)
 	var status *scrapeHTTPStatusError
 	if !errors.As(err, &status) || status.retryAfter.Before(before.Add(30*time.Hour)) ||
 		!strings.Contains(err.Error(), "provider requested no retry before") {

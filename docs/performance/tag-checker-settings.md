@@ -59,7 +59,7 @@ The updated bulk deletion path:
 - Selects deletion IDs directly from `user_proxies` in primary-key order (and
   uses a set-based `WorkspaceProxyIDsByOverallStatusSQL` query for `Filter=false`
   status deletes instead of per-row `LATERAL` joins).
-- Binds PostgreSQL `bigint[]` array parameters (`pg.Uint64ArrayLiteral`) instead
+- Binds PostgreSQL `bigint[]` array parameters (`pg.UintArrayLiteral`) instead
   of 5,000-placeholder `IN` lists, replaces `EXISTS OR EXISTS` table scans in
   `deleteManagedRoutes` with primary-key `UNION` probes, pre-deletes child
   `proxy_tag_assignments` and `proxy_checker_plans` in bulk before deleting

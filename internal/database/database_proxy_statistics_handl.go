@@ -36,20 +36,7 @@ func CalculateProxyStatisticBatchSize(statCount int) int {
 		return minBatchSize
 	}
 
-	maxPossibleBatchSize := MaxParamsPerBatch / numFields
-	if maxPossibleBatchSize < 1 {
-		maxPossibleBatchSize = 1
-	}
-
-	batchSize := maxPossibleBatchSize
-	if batchSize < minBatchSize {
-		batchSize = minBatchSize
-	}
-	if batchSize > statCount {
-		batchSize = statCount
-	}
-
-	return batchSize
+	return min(statCount, max(minBatchSize, MaxParamsPerBatch/numFields))
 }
 
 func proxyStatisticColumnCount() int {
@@ -185,14 +172,14 @@ func acceptProxyStatisticEvents(tx *gorm.DB, statistics []domain.ProxyStatistic)
 		args := make([]any, 0, len(chunk)*4+1)
 		for i, event := range chunk {
 			values[i] = "(?, ?, ?, ?)"
-			if pg.IsPostgresDialector(tx) {
+			if pg.IsPostgresDialect(tx) {
 				values[i] = "(?, ?, ?, ?::timestamptz)"
 			}
 			args = append(args, event.Stream, event.EventID, event.SortID, time.Now().UTC())
 		}
 		var inserted []domain.ProxyStatisticEvent
 		lock := ""
-		if pg.IsPostgresDialector(tx) {
+		if pg.IsPostgresDialect(tx) {
 			lock = " FOR SHARE"
 		}
 		// Lock floors inside the existing ledger insert. Retirement cannot

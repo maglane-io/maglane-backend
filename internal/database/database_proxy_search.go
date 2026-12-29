@@ -16,11 +16,6 @@ import (
 
 const proxyTagSearchExistsSQL = "EXISTS (SELECT 1 FROM proxy_tag_assignments pta JOIN proxy_tags pt ON pt.id = pta.proxy_tag_id AND pt.workspace_id = pta.workspace_id WHERE pta.workspace_id = ufi.workspace_id AND pta.proxy_id = ufi.proxy_id AND pt.name_key LIKE ?)"
 
-func isLikelyProxyIPSearch(search string) bool {
-	_, _, _, ok := buildIPSearchNetwork(search)
-	return ok
-}
-
 func buildIPSearchNetwork(search string) (network string, fallbackPrefix string, exact bool, ok bool) {
 	search = strings.TrimSpace(search)
 	if search == "" {

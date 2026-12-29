@@ -242,3 +242,38 @@ func proxyFilterOptionValuesQuery(db *gorm.DB, workspaceID uint) (string, []any)
 	}
 	return query, args
 }
+
+func proxySelectionFilters(settings dto.ProxySelection) dto.ProxyListFilters {
+	protocols := make([]string, 0, 4)
+	if settings.Http {
+		protocols = append(protocols, "http")
+	}
+	if settings.Https {
+		protocols = append(protocols, "https")
+	}
+	if settings.Socks4 {
+		protocols = append(protocols, "socks4")
+	}
+	if settings.Socks5 {
+		protocols = append(protocols, "socks5")
+	}
+
+	return dto.ProxyListFilters{
+		States:           dto.NormalizeProxyStateFilters(settings.States),
+		State:            dto.NormalizeProxyStateFilter(settings.State),
+		Status:           settings.ProxyStatus,
+		Protocols:        protocols,
+		MinHealthOverall: int(settings.MinHealthOverall),
+		MinHealthHTTP:    int(settings.MinHealthHTTP),
+		MinHealthHTTPS:   int(settings.MinHealthHTTPS),
+		MinHealthSOCKS4:  int(settings.MinHealthSOCKS4),
+		MinHealthSOCKS5:  int(settings.MinHealthSOCKS5),
+		Countries:        normalizeFilterValues(settings.Countries),
+		Types:            normalizeFilterValues(settings.Types),
+		AnonymityLevels:  normalizeFilterValues(settings.AnonymityLevels),
+		MaxTimeout:       int(settings.MaxTimeout),
+		MaxRetries:       int(settings.MaxRetries),
+		ReputationLabels: settings.ReputationLabels,
+		TagIDs:           settings.TagIDs,
+	}
+}

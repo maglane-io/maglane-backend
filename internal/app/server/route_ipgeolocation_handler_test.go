@@ -17,7 +17,7 @@ import (
 
 func TestIPGeolocationStatusRequiresAdminAndDoesNotExposeCredentials(t *testing.T) {
 	setupUserRegistrationTestDB(t)
-	withTempServerWorkingDir(t)
+	t.Chdir(t.TempDir())
 	t.Setenv("JWT_SECRET", "ipgeo-status-test-secret")
 	t.Setenv("AUTH_REVOCATION_FAIL_OPEN", "true")
 	if err := pg.DB.AutoMigrate(&domain.IPGeolocationState{}); err != nil {

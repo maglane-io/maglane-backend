@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -330,95 +331,45 @@ func TestHandleConnect_ProxiesDataThroughUpstream(t *testing.T) {
 	}
 }
 
-func TestHandleHTTP_RejectsOversizedRequestBody(t *testing.T) {
-	handler := &proxyHandler{
-		rotator: domain.RotatingProxy{
-			ID:          42,
-			WorkspaceID: 7,
-		},
-	}
-
-	originalGetNext := getNextRotatingProxyFunc
-	getNextRotatingProxyFunc = func(userID uint, rotatorID uint64) (*dto.RotatingProxyNext, error) {
-		return &dto.RotatingProxyNext{
-			ProxyID:  1,
-			IP:       "192.0.2.10",
-			Port:     8080,
-			Protocol: "socks5",
-		}, nil
-	}
-	t.Cleanup(func() { getNextRotatingProxyFunc = originalGetNext })
-
-	originalConnect := connectThroughUpstreamFunc
-	var connectCalls atomic.Int64
-	connectThroughUpstreamFunc = func(target string, next *dto.RotatingProxyNext) (net.Conn, error) {
-		connectCalls.Add(1)
-		return nil, io.EOF
-	}
-	t.Cleanup(func() { connectThroughUpstreamFunc = originalConnect })
-
-	originalLimit := maxRequestBodyBytes
-	maxRequestBodyBytes = 8
-	t.Cleanup(func() { maxRequestBodyBytes = originalLimit })
-
-	body := bytes.Repeat([]byte("a"), 9)
-	request := httptest.NewRequest(http.MethodPost, "http://example.com/upload", bytes.NewReader(body))
-	request.Host = "example.com"
-	recorder := httptest.NewRecorder()
-
-	handler.handleHTTP(recorder, request)
-
-	if recorder.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("status code = %d, want %d", recorder.Code, http.StatusRequestEntityTooLarge)
-	}
-	if calls := connectCalls.Load(); calls != 0 {
-		t.Fatalf("connectThroughUpstreamFunc calls = %d, want 0", calls)
-	}
+func stubSelectedRoute(t *testing.T) {
+	t.Helper()
+	original := getNextRotatingProxyFunc
+	t.Cleanup(func() { getNextRotatingProxyFunc = original })
+	selectRoute("socks5", nil)
 }
 
-func TestHandleHTTP_RejectsOversizedUnknownLengthBodyWithoutDialing(t *testing.T) {
-	handler := &proxyHandler{
-		rotator: domain.RotatingProxy{
-			ID:          42,
-			WorkspaceID: 7,
-		},
-	}
-
-	originalGetNext := getNextRotatingProxyFunc
-	getNextRotatingProxyFunc = func(userID uint, rotatorID uint64) (*dto.RotatingProxyNext, error) {
-		return &dto.RotatingProxyNext{
-			ProxyID:  1,
-			IP:       "192.0.2.10",
-			Port:     8080,
-			Protocol: "socks5",
-		}, nil
-	}
-	t.Cleanup(func() { getNextRotatingProxyFunc = originalGetNext })
-
-	originalConnect := connectThroughUpstreamFunc
+func TestHandleHTTP_RejectsOversizedRequestBody(t *testing.T) {
+	handler := &proxyHandler{rotator: domain.RotatingProxy{ID: 42, WorkspaceID: 7}}
+	stubSelectedRoute(t)
+	originalConnect, originalLimit := connectThroughUpstreamFunc, maxRequestBodyBytes
+	t.Cleanup(func() {
+		connectThroughUpstreamFunc, maxRequestBodyBytes = originalConnect, originalLimit
+	})
 	var connectCalls atomic.Int64
-	connectThroughUpstreamFunc = func(target string, next *dto.RotatingProxyNext) (net.Conn, error) {
+	connectThroughUpstreamFunc = func(string, *dto.RotatingProxyNext) (net.Conn, error) {
 		connectCalls.Add(1)
 		return nil, io.EOF
 	}
-	t.Cleanup(func() { connectThroughUpstreamFunc = originalConnect })
-
-	originalLimit := maxRequestBodyBytes
 	maxRequestBodyBytes = 4
-	t.Cleanup(func() { maxRequestBodyBytes = originalLimit })
-
-	request := httptest.NewRequest(http.MethodPost, "http://example.com/upload", bytes.NewReader([]byte("ping!")))
-	request.Host = "example.com"
-	request.ContentLength = -1
-	recorder := httptest.NewRecorder()
-
-	handler.handleHTTP(recorder, request)
-
-	if recorder.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("status code = %d, want %d", recorder.Code, http.StatusRequestEntityTooLarge)
-	}
-	if calls := connectCalls.Load(); calls != 0 {
-		t.Fatalf("connectThroughUpstreamFunc calls = %d, want 0", calls)
+	for _, tc := range []struct {
+		name   string
+		length int64
+	}{
+		{"known length", 5},
+		{"unknown length", -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "http://example.com/upload", strings.NewReader("ping!"))
+			request.ContentLength = tc.length
+			recorder := httptest.NewRecorder()
+			handler.handleHTTP(recorder, request)
+			if recorder.Code != http.StatusRequestEntityTooLarge {
+				t.Fatalf("status code = %d, want %d", recorder.Code, http.StatusRequestEntityTooLarge)
+			}
+			if calls := connectCalls.Load(); calls != 0 {
+				t.Fatalf("connectThroughUpstreamFunc calls = %d, want 0", calls)
+			}
+		})
 	}
 }
 
@@ -430,16 +381,7 @@ func TestHandleHTTP_ForwardsBodyWithinLimit(t *testing.T) {
 		},
 	}
 
-	originalGetNext := getNextRotatingProxyFunc
-	getNextRotatingProxyFunc = func(userID uint, rotatorID uint64) (*dto.RotatingProxyNext, error) {
-		return &dto.RotatingProxyNext{
-			ProxyID:  1,
-			IP:       "192.0.2.10",
-			Port:     8080,
-			Protocol: "socks5",
-		}, nil
-	}
-	t.Cleanup(func() { getNextRotatingProxyFunc = originalGetNext })
+	stubSelectedRoute(t)
 
 	upstreamClient, upstreamServer := net.Pipe()
 	originalConnect := connectThroughUpstreamFunc
@@ -522,16 +464,7 @@ func TestHandleHTTP_ReturnsGatewayTimeoutWhenUpstreamHangs(t *testing.T) {
 		},
 	}
 
-	originalGetNext := getNextRotatingProxyFunc
-	getNextRotatingProxyFunc = func(userID uint, rotatorID uint64) (*dto.RotatingProxyNext, error) {
-		return &dto.RotatingProxyNext{
-			ProxyID:  1,
-			IP:       "192.0.2.10",
-			Port:     8080,
-			Protocol: "socks5",
-		}, nil
-	}
-	t.Cleanup(func() { getNextRotatingProxyFunc = originalGetNext })
+	stubSelectedRoute(t)
 
 	var upstreamConns []net.Conn
 	originalConnect := connectThroughUpstreamFunc
@@ -575,16 +508,7 @@ func TestHandleHTTP_ReturnsGatewayTimeoutWhenSocksDialBlocks(t *testing.T) {
 		},
 	}
 
-	originalGetNext := getNextRotatingProxyFunc
-	getNextRotatingProxyFunc = func(userID uint, rotatorID uint64) (*dto.RotatingProxyNext, error) {
-		return &dto.RotatingProxyNext{
-			ProxyID:  1,
-			IP:       "192.0.2.10",
-			Port:     8080,
-			Protocol: "socks5",
-		}, nil
-	}
-	t.Cleanup(func() { getNextRotatingProxyFunc = originalGetNext })
+	stubSelectedRoute(t)
 
 	originalConnect := connectThroughUpstreamFunc
 	connectThroughUpstreamFunc = func(target string, next *dto.RotatingProxyNext) (net.Conn, error) {
@@ -684,7 +608,7 @@ func TestSocks5Handler_WithAuthenticationAndPiping(t *testing.T) {
 		close(done)
 	}()
 
-	if _, err := clientConn.Write([]byte{0x05, 0x01, 0x02}); err != nil {
+	if _, err := clientConn.Write([]byte{0x05, 0x02, 0x00, 0x02}); err != nil {
 		t.Fatalf("write greeting: %v", err)
 	}
 	greetResp := make([]byte, 2)

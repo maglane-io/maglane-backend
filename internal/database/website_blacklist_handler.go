@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"maglane/internal/config"
@@ -35,8 +36,7 @@ func RemoveBlockedWebsitesFromWorkspaces(ctx context.Context, blockedWebsites []
 		return nil, errors.New("database not initialised")
 	}
 
-	normalized := config.NormalizeWebsiteBlacklist(blockedWebsites)
-	blockedSet := config.NewWebsiteBlocklistSet(normalized)
+	blockedSet := config.NewWebsiteBlocklistSet(blockedWebsites)
 	if len(blockedSet) == 0 {
 		return &WebsiteBlacklistCleanupResult{}, nil
 	}
@@ -48,35 +48,28 @@ func RemoveBlockedWebsitesFromWorkspaces(ctx context.Context, blockedWebsites []
 		db = db.WithContext(ctx)
 	}
 
-	judgeAffectedWorkspaces := make(map[uint]struct{})
-
 	err := db.Transaction(func(tx *gorm.DB) error {
 		blockedJudgeIDs, affectedWorkspaces, err := findBlockedJudgeIDs(tx, blockedSet)
 		if err != nil {
 			return err
 		}
-		for workspaceID := range affectedWorkspaces {
-			judgeAffectedWorkspaces[workspaceID] = struct{}{}
-		}
-		if len(blockedJudgeIDs) > 0 {
-			if err := deleteWorkspaceJudgeRelations(tx, blockedJudgeIDs, &result.JudgeRelationsRemoved); err != nil {
-				return err
-			}
+		result.JudgeRelationsRemoved, err = deleteBlockedRelations(tx, &domain.WorkspaceJudge{}, "judge_id IN ?", blockedJudgeIDs)
+		if err != nil {
+			return err
 		}
 
 		blockedSites, err := findBlockedScrapeSites(tx, blockedSet)
 		if err != nil {
 			return err
 		}
-		if len(blockedSites.siteIDs) > 0 {
-			result.BlockedScrapeSites = blockedSites.sites
-			if err := deleteWorkspaceScrapeRelations(tx, blockedSites.siteIDs, &result.ScrapeRelationsRemoved); err != nil {
-				return err
-			}
+		result.BlockedScrapeSites = blockedSites.sites
+		result.ScrapeRelationsRemoved, err = deleteBlockedRelations(tx, &domain.WorkspaceScrapeSite{}, "scrape_site_id IN ?", blockedSites.siteIDs)
+		if err != nil {
+			return err
 		}
 
-		if len(judgeAffectedWorkspaces) > 0 {
-			updates, err := loadRemainingWorkspaceJudges(tx, judgeAffectedWorkspaces)
+		if len(affectedWorkspaces) > 0 {
+			updates, err := loadRemainingWorkspaceJudges(tx, affectedWorkspaces)
 			if err != nil {
 				return err
 			}
@@ -118,7 +111,7 @@ func findBlockedJudgeIDs(tx *gorm.DB, blockedSet map[string]struct{}) ([]uint, m
 		affectedWorkspaces[row.WorkspaceID] = struct{}{}
 	}
 
-	return mapKeysUint(blocked), affectedWorkspaces, nil
+	return setIDs(blocked), affectedWorkspaces, nil
 }
 
 type blockedScrapeSites struct {
@@ -150,7 +143,7 @@ func findBlockedScrapeSites(tx *gorm.DB, blockedSet map[string]struct{}) (blocke
 		return blockedScrapeSites{}, nil
 	}
 
-	ids := mapKeysUint64(blockedSiteIDs)
+	ids := setIDs(blockedSiteIDs)
 
 	var sites []domain.ScrapeSite
 	if err := tx.Where("id IN ?", ids).Find(&sites).Error; err != nil {
@@ -163,73 +156,20 @@ func findBlockedScrapeSites(tx *gorm.DB, blockedSet map[string]struct{}) (blocke
 	}, nil
 }
 
-func deleteWorkspaceJudgeRelations(tx *gorm.DB, judgeIDs []uint, totalRemoved *int64) error {
-	if len(judgeIDs) == 0 {
-		return nil
-	}
-
-	chunkSize := pg.DeleteChunkSize
-	if chunkSize > len(judgeIDs) {
-		chunkSize = len(judgeIDs)
-	}
-	if chunkSize <= 0 {
-		chunkSize = len(judgeIDs)
-	}
-
-	for start := 0; start < len(judgeIDs); start += chunkSize {
-		end := start + chunkSize
-		if end > len(judgeIDs) {
-			end = len(judgeIDs)
+func deleteBlockedRelations[T uint | uint64](tx *gorm.DB, model any, predicate string, ids []T) (int64, error) {
+	var removed int64
+	for chunk := range slices.Chunk(ids, pg.DeleteChunkSize) {
+		result := tx.Where(predicate, chunk).Delete(model)
+		if result.Error != nil {
+			return 0, result.Error
 		}
-
-		res := tx.
-			Where("judge_id IN ?", judgeIDs[start:end]).
-			Delete(&domain.WorkspaceJudge{})
-		if res.Error != nil {
-			return res.Error
-		}
-		*totalRemoved += res.RowsAffected
+		removed += result.RowsAffected
 	}
-
-	return nil
-}
-
-func deleteWorkspaceScrapeRelations(tx *gorm.DB, siteIDs []uint64, totalRemoved *int64) error {
-	if len(siteIDs) == 0 {
-		return nil
-	}
-
-	chunkSize := pg.DeleteChunkSize
-	if chunkSize > len(siteIDs) {
-		chunkSize = len(siteIDs)
-	}
-	if chunkSize <= 0 {
-		chunkSize = len(siteIDs)
-	}
-
-	for start := 0; start < len(siteIDs); start += chunkSize {
-		end := start + chunkSize
-		if end > len(siteIDs) {
-			end = len(siteIDs)
-		}
-
-		res := tx.
-			Where("scrape_site_id IN ?", siteIDs[start:end]).
-			Delete(&domain.WorkspaceScrapeSite{})
-		if res.Error != nil {
-			return res.Error
-		}
-		*totalRemoved += res.RowsAffected
-	}
-
-	return nil
+	return removed, nil
 }
 
 func loadRemainingWorkspaceJudges(tx *gorm.DB, workspaceSet map[uint]struct{}) (map[uint][]WorkspaceJudgeAssignment, error) {
-	workspaceIDs := mapKeysUint(workspaceSet)
-	if len(workspaceIDs) == 0 {
-		return nil, nil
-	}
+	workspaceIDs := setIDs(workspaceSet)
 
 	var rows []struct {
 		WorkspaceID uint
@@ -262,20 +202,4 @@ func loadRemainingWorkspaceJudges(tx *gorm.DB, workspaceSet map[uint]struct{}) (
 	}
 
 	return result, nil
-}
-
-func mapKeysUint(set map[uint]struct{}) []uint {
-	keys := make([]uint, 0, len(set))
-	for k := range set {
-		keys = append(keys, k)
-	}
-	return keys
-}
-
-func mapKeysUint64(set map[uint64]struct{}) []uint64 {
-	keys := make([]uint64, 0, len(set))
-	for k := range set {
-		keys = append(keys, k)
-	}
-	return keys
 }

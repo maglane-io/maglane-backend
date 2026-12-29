@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"maglane/internal/support"
+
 	"github.com/charmbracelet/log"
 	"github.com/redis/go-redis/v9"
 )
@@ -22,7 +24,6 @@ type redisSyncState struct {
 	mu     sync.RWMutex
 	client *redis.Client
 	ctx    context.Context
-	cancel context.CancelFunc
 }
 
 type blacklistSyncEvent struct {
@@ -53,13 +54,11 @@ func EnableRedisSynchronization(ctx context.Context, client *redis.Client) {
 		return
 	}
 
-	syncCtx, cancel := context.WithCancel(ctx)
 	globalRedisSync.client = client
-	globalRedisSync.ctx = syncCtx
-	globalRedisSync.cancel = cancel
+	globalRedisSync.ctx = ctx
 	globalRedisSync.mu.Unlock()
 
-	go subscribeToBlacklistUpdates(syncCtx, client)
+	go subscribeToBlacklistUpdates(ctx, client)
 }
 
 func subscribeToBlacklistUpdates(ctx context.Context, client *redis.Client) {
@@ -111,8 +110,8 @@ func broadcastRefreshUpdate(ctx context.Context, reason string) error {
 		return err
 	}
 
-	merged := mergedContext(ctx, baseCtx)
-	opCtx, cancel := redisTimeoutCtx(merged)
+	merged := support.RedisOperationContext(ctx, baseCtx)
+	opCtx, cancel := context.WithTimeout(merged, redisBlacklistTimeout)
 	defer cancel()
 
 	return client.Publish(opCtx, redisBlacklistChannel, payload).Err()
@@ -127,25 +126,4 @@ func blacklistRedisClient() (*redis.Client, context.Context) {
 func generateBlacklistSyncNodeID() string {
 	host, _ := os.Hostname()
 	return fmt.Sprintf("%s-%d-%d", host, os.Getpid(), time.Now().UnixNano())
-}
-
-func mergedContext(ctx context.Context, fallback context.Context) context.Context {
-	switch {
-	case ctx != nil && ctx.Err() == nil:
-		return ctx
-	case fallback != nil && fallback.Err() == nil:
-		return fallback
-	default:
-		return context.Background()
-	}
-}
-
-func redisTimeoutCtx(ctx context.Context) (context.Context, context.CancelFunc) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if deadline, hasDeadline := ctx.Deadline(); hasDeadline && time.Until(deadline) <= redisBlacklistTimeout {
-		return ctx, func() {}
-	}
-	return context.WithTimeout(ctx, redisBlacklistTimeout)
 }

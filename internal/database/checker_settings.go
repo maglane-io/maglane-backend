@@ -207,7 +207,7 @@ func loadCheckerAssignments(tx *gorm.DB, workspaceID uint, tagIDs, affected []ui
 		query := tx.Model(&domain.ProxyTagAssignment{}).Select("proxy_id, proxy_tag_id").Where("workspace_id = ? AND proxy_tag_id IN ?", workspaceID, tagIDs).Order("proxy_id")
 		if incremental {
 			if isPostgres {
-				query = query.Where("proxy_id = ANY(CAST(? AS bigint[]))", pg.Uint64ArrayLiteral(ids))
+				query = query.Where("proxy_id = ANY(CAST(? AS bigint[]))", pg.UintArrayLiteral(ids))
 			} else {
 				query = query.Where("proxy_id IN ?", ids)
 			}
@@ -275,7 +275,7 @@ func checkerProjectionDelta(tx *gorm.DB, workspaceID uint, snapshot *checkerconf
 		query := tx.Model(&domain.ProxyCheckerPlan{}).Select("proxy_id,protocol_id,config_id,transport").Where("workspace_id = ?", workspaceID)
 		if incremental {
 			if isPostgres {
-				query = query.Where("proxy_id = ANY(CAST(? AS bigint[]))", pg.Uint64ArrayLiteral(ids))
+				query = query.Where("proxy_id = ANY(CAST(? AS bigint[]))", pg.UintArrayLiteral(ids))
 			} else {
 				query = query.Where("proxy_id IN ?", ids)
 			}
@@ -457,7 +457,7 @@ func deleteManagedRoutesWithRevision(tx *gorm.DB, workspaceID uint, proxyIDs []u
 			return 0, false, err
 		}
 	}
-	idArray := pg.Uint64ArrayLiteral(proxyIDs)
+	idArray := pg.UintArrayLiteral(proxyIDs)
 	var removed int64
 	var changed bool
 	// Bulk unconditional deletion (state == "") pre-deletes child tag
@@ -649,7 +649,7 @@ FROM removed r`
 	rows, err := tx.Raw(
 		query,
 		pg.UintArrayLiteral(wsIDs),
-		pg.Uint64ArrayLiteral(proxyIDs),
+		pg.UintArrayLiteral(proxyIDs),
 		domain.ManagedProxyStateActive,
 		domain.ManagedProxyStateActive,
 	).Rows()
@@ -719,35 +719,4 @@ WHERE w.id=r.workspace_id RETURNING w.id
 )
 SELECT COUNT(*) FROM removed`, before, limit, before).Row().Scan(&count)
 	return count, err
-}
-
-// Health caches must not expose the preceding configuration while a committed
-// settings or membership change is waiting for projection. This is an API read,
-// never a checker-worker lookup. Database failures also suppress cached health.
-type CheckerHealthVersion struct {
-	Generation uint64 `gorm:"column:checker_generation"`
-	Dirty      bool   `gorm:"column:checker_dirty"`
-}
-
-// Read the committed generation on API cache reads, including across instances.
-// A refresh records it before querying and rechecks it before publishing.
-func CurrentCheckerHealthVersion(workspaceID uint) CheckerHealthVersion {
-	version, err := currentCheckerHealthVersionWithDB(pg.DB, workspaceID)
-	if err != nil {
-		version.Dirty = true
-	}
-	return version
-}
-
-func currentCheckerHealthVersionWithDB(db *gorm.DB, workspaceID uint) (CheckerHealthVersion, error) {
-	var version CheckerHealthVersion
-	if db == nil {
-		return version, nil
-	}
-	err := db.Model(&domain.Workspace{}).Select("checker_generation, checker_dirty").Where("id = ?", workspaceID).Scan(&version).Error
-	return version, err
-}
-
-func checkerProjectionPending(workspaceID uint) bool {
-	return CurrentCheckerHealthVersion(workspaceID).Dirty
 }

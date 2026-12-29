@@ -79,7 +79,6 @@ func OpenRoutes(ctx context.Context, port int, pace *checkpace.Pacer, views *das
 		return errors.New("server: OpenRoutes needs the process's Pacer")
 	}
 	paced := pacedRoutes{pace: pace}
-	searxngAPI := searxngRoutes{service: discovery}
 	trafficAPI := rotatorTrafficRoutes{store: traffic}
 
 	router := http.NewServeMux()
@@ -173,9 +172,7 @@ func OpenRoutes(ctx context.Context, port int, pace *checkpace.Pacer, views *das
 	apiMux.Handle("POST /user/export", auth.RequireAuth(withWorkspaceViewer(http.HandlerFunc(exportProxies))))
 	apiMux.Handle("GET /global/settings", auth.IsAdmin(http.HandlerFunc(getGlobalSettings)))
 	apiMux.Handle("GET /plugins/ipgeolocation/status", auth.IsAdmin(http.HandlerFunc(getIPGeolocationStatus)))
-	apiMux.Handle("GET /plugins/searxng/status", auth.IsAdmin(http.HandlerFunc(searxngAPI.getStatus)))
-	apiMux.Handle("POST /plugins/searxng/run", auth.IsAdmin(http.HandlerFunc(searxngAPI.runNow)))
-	apiMux.Handle("GET /plugins/searxng/workspaces", auth.IsAdmin(http.HandlerFunc(searxngAPI.listEligibleWorkspaces)))
+	registerSearXNGRoutes(apiMux, discovery)
 
 	router.Handle("/api", http.StripPrefix("/api", apiMux))
 	router.Handle("/api/", http.StripPrefix("/api", apiMux))
@@ -221,4 +218,11 @@ func OpenRoutes(ctx context.Context, port int, pace *checkpace.Pacer, views *das
 		}
 		return <-serverErrCh
 	}
+}
+
+func registerSearXNGRoutes(apiMux *http.ServeMux, discovery *searxng.Service) {
+	searxngAPI := searxngRoutes{service: discovery}
+	apiMux.Handle("GET /plugins/searxng/status", auth.IsAdmin(http.HandlerFunc(searxngAPI.getStatus)))
+	apiMux.Handle("POST /plugins/searxng/run", auth.IsAdmin(http.HandlerFunc(searxngAPI.runNow)))
+	apiMux.Handle("GET /plugins/searxng/workspaces", auth.IsAdmin(http.HandlerFunc(searxngAPI.listEligibleWorkspaces)))
 }

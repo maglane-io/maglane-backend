@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"gorm.io/gorm"
 	"maglane/internal/api/dto"
 	"maglane/internal/checkerconfig"
 	"maglane/internal/config"
@@ -17,6 +16,8 @@ import (
 	"maglane/internal/platform/pg"
 	"maglane/internal/platform/schema"
 	testdb "maglane/internal/testkit/db"
+
+	"gorm.io/gorm"
 )
 
 func TestCheckerRefreshScalePostgres(t *testing.T) {
@@ -36,8 +37,8 @@ func TestCheckerRefreshScalePostgres(t *testing.T) {
 	a.CheckerConfig.Rules = []dto.TagCheckerRule{{TagID: special.ID, Mode: "add", Protocols: []string{"http"}, Timeout: &specialTimeout}, {TagID: common.ID, Mode: "add", Protocols: []string{"http"}, Timeout: &commonTimeout}}
 	judge.SetUp()
 	fixture := checkerconfig.Build(a, []domain.ProxyTagAssignment{{WorkspaceID: a.ID, ProxyID: proxy.ID, ProxyTagID: common.ID}}, []domain.JudgeWithRegex{{Judge: &judge, Regex: "accepted"}}, config.GetConfig().Checker.StandardHeader)
-	defaultHTTPID := ensureTestConfigID(t, db, a.ID, fixture.Default.Keys[0])
-	planHTTPID := ensureTestConfigID(t, db, a.ID, fixture.Plan(proxy.ID).Keys[0])
+	defaultHTTPID := testdb.EnsureConfigID(t, db, a.ID, fixture.Default.Keys[0])
+	planHTTPID := testdb.EnsureConfigID(t, db, a.ID, fixture.Plan(proxy.ID).Keys[0])
 	if err := db.Model(&a).Updates(map[string]any{"checker_config": a.CheckerConfig, "checker_generation": 1, "checker_revision": 1, "checker_full_revision": 1, "checker_projected_revision": 1, "checker_http_key": fixture.Default.Keys[0], "checker_http_config_id": defaultHTTPID}).Error; err != nil {
 		t.Fatal(err)
 	}

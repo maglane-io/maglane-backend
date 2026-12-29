@@ -8,7 +8,8 @@ import (
 	"maglane/internal/domain"
 )
 
-func TestEnqueueScrapeSitesOrRollback_EnqueueSuccess(t *testing.T) {
+func restoreScrapeQueueAfterTest(t *testing.T) {
+	t.Helper()
 	originalEnqueue := enqueueScrapeSites
 	originalDelete := deleteScrapeSiteRelations
 	originalRemove := removeScrapeSitesFromQueue
@@ -19,6 +20,10 @@ func TestEnqueueScrapeSitesOrRollback_EnqueueSuccess(t *testing.T) {
 		removeScrapeSitesFromQueue = originalRemove
 		deleteOrphanScrapeSites = originalDeleteOrphans
 	})
+}
+
+func TestEnqueueScrapeSitesOrRollback_EnqueueSuccess(t *testing.T) {
+	restoreScrapeQueueAfterTest(t)
 
 	enqueueCalled := 0
 	rollbackCalled := 0
@@ -46,16 +51,7 @@ func TestEnqueueScrapeSitesOrRollback_EnqueueSuccess(t *testing.T) {
 }
 
 func TestEnqueueScrapeSitesOrRollback_RollsBackOnEnqueueFailure(t *testing.T) {
-	originalEnqueue := enqueueScrapeSites
-	originalDelete := deleteScrapeSiteRelations
-	originalRemove := removeScrapeSitesFromQueue
-	originalDeleteOrphans := deleteOrphanScrapeSites
-	t.Cleanup(func() {
-		enqueueScrapeSites = originalEnqueue
-		deleteScrapeSiteRelations = originalDelete
-		removeScrapeSitesFromQueue = originalRemove
-		deleteOrphanScrapeSites = originalDeleteOrphans
-	})
+	restoreScrapeQueueAfterTest(t)
 
 	expectedErr := errors.New("queue unavailable")
 	enqueueScrapeSites = func(sites []domain.ScrapeSite) error {
@@ -99,16 +95,7 @@ func TestEnqueueScrapeSitesOrRollback_RollsBackOnEnqueueFailure(t *testing.T) {
 }
 
 func TestEnqueueScrapeSitesOrRollback_ReportsRollbackFailure(t *testing.T) {
-	originalEnqueue := enqueueScrapeSites
-	originalDelete := deleteScrapeSiteRelations
-	originalRemove := removeScrapeSitesFromQueue
-	originalDeleteOrphans := deleteOrphanScrapeSites
-	t.Cleanup(func() {
-		enqueueScrapeSites = originalEnqueue
-		deleteScrapeSiteRelations = originalDelete
-		removeScrapeSitesFromQueue = originalRemove
-		deleteOrphanScrapeSites = originalDeleteOrphans
-	})
+	restoreScrapeQueueAfterTest(t)
 
 	enqueueErr := errors.New("enqueue failed")
 	rollbackErr := errors.New("rollback failed")

@@ -73,7 +73,7 @@ func SaveProxyHistorySnapshot(ctx context.Context) error {
 }
 
 // GetProxyHistoryEntries returns recent snapshots for a workspace.
-func GetProxyHistoryEntries(workspaceID uint, limit int) []dto.ProxyHistoryEntry {
+func GetProxyHistoryEntries(workspaceID uint, limit int) []dto.ProxySnapshotEntry {
 	if pg.DB == nil {
 		return nil
 	}
@@ -91,10 +91,10 @@ func GetProxyHistoryEntries(workspaceID uint, limit int) []dto.ProxyHistoryEntry
 		return nil
 	}
 
-	entries := make([]dto.ProxyHistoryEntry, len(rows))
+	entries := make([]dto.ProxySnapshotEntry, len(rows))
 	for index := range rows {
 		row := rows[len(rows)-1-index]
-		entries[index] = dto.ProxyHistoryEntry{
+		entries[index] = dto.ProxySnapshotEntry{
 			Count:      row.ProxyCount,
 			RecordedAt: row.CreatedAt,
 		}

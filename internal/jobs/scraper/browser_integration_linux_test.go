@@ -6,10 +6,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"github.com/go-rod/rod"
-	"github.com/go-rod/rod/lib/defaults"
-	"github.com/go-rod/rod/lib/launcher"
-	"github.com/go-rod/rod/lib/proto"
 	"maglane/internal/support"
 	"net"
 	"net/http"
@@ -21,6 +17,11 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/defaults"
+	"github.com/go-rod/rod/lib/launcher"
+	"github.com/go-rod/rod/lib/proto"
 )
 
 // Run with SCRAPER_TEST_BROWSER_BIN pointing at Chromium. These tests use only
@@ -71,7 +72,7 @@ func TestBrowserResolverDivergenceCannotReachPrivateService(t *testing.T) {
 	if _, err := support.ValidateOutboundHTTPURLContext(ctx, target); err != nil {
 		t.Fatalf("public DNS fixture failed: %v", err)
 	}
-	_, err := fetchBrowser(ctx, target, manager)
+	_, err := fetchBrowserWithPolicy(ctx, target, manager, false)
 	if err == nil || hits.Load() != 0 {
 		t.Fatalf("private requests=%d error=%v", hits.Load(), err)
 	}
@@ -94,11 +95,11 @@ func TestBrowserRendersJavaScriptAndIsolatesCookies(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	html, err := fetchBrowser(ctx, server.URL, manager)
+	html, err := fetchBrowserWithPolicy(ctx, server.URL, manager, false)
 	if err != nil || !strings.Contains(html, "8.8.8.8:8080") {
 		t.Fatalf("rendered HTML=%q err=%v", html, err)
 	}
-	html, err = fetchBrowser(ctx, server.URL+"/cookies", manager)
+	html, err = fetchBrowserWithPolicy(ctx, server.URL+"/cookies", manager, false)
 	if err != nil || strings.Contains(html, "secret=first") {
 		t.Fatalf("cookie isolation: HTML=%q err=%v", html, err)
 	}
@@ -159,7 +160,7 @@ func TestBrowserOptionalResourceFailuresKeepConcurrentScrapesAlive(t *testing.T)
 			}
 			finished := make(chan result, 1)
 			go func() {
-				html, err := fetchBrowser(ctx, server.URL+"/healthy", manager)
+				html, err := fetchBrowserWithPolicy(ctx, server.URL+"/healthy", manager, false)
 				finished <- result{html: html, err: err}
 			}()
 			select {
@@ -169,7 +170,7 @@ func TestBrowserOptionalResourceFailuresKeepConcurrentScrapesAlive(t *testing.T)
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
-			html, err := fetchBrowser(ctx, server.URL, manager)
+			html, err := fetchBrowserWithPolicy(ctx, server.URL, manager, false)
 			released.Do(func() { close(release) })
 			other := <-finished
 			if err != nil || !strings.Contains(html, "8.8.8.8:8080") {
@@ -202,7 +203,7 @@ func TestBrowserMainDocumentFailureStillRejectsScrape(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	html, err := fetchBrowser(ctx, server.URL, manager)
+	html, err := fetchBrowserWithPolicy(ctx, server.URL, manager, false)
 	var status *scrapeHTTPStatusError
 	if html != "" || !errors.As(err, &status) || status.code != http.StatusBadGateway || isScrapeDeferred(err) {
 		t.Fatalf("failed document HTML=%q err=%v, want completed upstream 502", html, err)
@@ -224,7 +225,7 @@ func TestBrowserPreservesRetryAfter(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	before := time.Now()
-	_, err := fetchBrowser(ctx, server.URL, manager)
+	_, err := fetchBrowserWithPolicy(ctx, server.URL, manager, false)
 	var status *scrapeHTTPStatusError
 	if !errors.As(err, &status) || status.retryAfter.Before(before.Add(30*time.Hour)) {
 		t.Fatalf("browser lost provider deadline: %v", err)
@@ -259,7 +260,7 @@ func TestBrowserEgressSupportsHTTPSAndWebSockets(t *testing.T) {
 			server = httptest.NewServer(handler)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		html, err := fetchBrowser(ctx, server.URL, manager)
+		html, err := fetchBrowserWithPolicy(ctx, server.URL, manager, false)
 		cancel()
 		server.Close()
 		if err != nil || !strings.Contains(html, "8.8.8.8:8080") {
@@ -285,7 +286,7 @@ func TestBrowserCleanupRecoversFromUnresponsiveChromium(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	finished := make(chan error, 1)
-	go func() { _, err := fetchBrowser(ctx, server.URL, manager); finished <- err }()
+	go func() { _, err := fetchBrowserWithPolicy(ctx, server.URL, manager, false); finished <- err }()
 	// Cancel only once navigation reached the fixture and Chromium is stopped.
 	// A short fixed deadline can expire during page setup on a busy test host.
 	select {

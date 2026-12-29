@@ -28,7 +28,6 @@ type judgeSyncState struct {
 	mu     sync.RWMutex
 	client *redis.Client
 	ctx    context.Context
-	cancel context.CancelFunc
 }
 
 var (
@@ -70,12 +69,10 @@ func EnableRedisSynchronization(ctx context.Context, client *redis.Client) {
 		return
 	}
 
-	syncCtx, cancel := context.WithCancel(ctx)
 	redisSyncState.client = client
-	redisSyncState.ctx = syncCtx
-	redisSyncState.cancel = cancel
+	redisSyncState.ctx = ctx
 
-	go subscribeToJudgeUpdates(syncCtx, client)
+	go subscribeToJudgeUpdates(ctx, client)
 }
 
 func subscribeToJudgeUpdates(ctx context.Context, client *redis.Client) {
@@ -164,25 +161,6 @@ func broadcastSetWorkspaceJudges(workspaceID uint, judgesWithRegex []domain.Judg
 		Origin:      judgeSyncNodeID,
 		WorkspaceID: workspaceID,
 		Judges:      serializeJudges(judgesWithRegex),
-	}
-	publishJudgeEvent(event)
-}
-
-func broadcastAddJudgesToWorkspaces(workspaceIDs []uint, judgesWithRegex []domain.JudgeWithRegex) {
-	if len(workspaceIDs) == 0 {
-		return
-	}
-
-	serialized := serializeJudges(judgesWithRegex)
-	if len(serialized) == 0 {
-		return
-	}
-
-	event := judgeSyncEvent{
-		Type:         judgeEventTypeAddJudgesToWorkspaces,
-		Origin:       judgeSyncNodeID,
-		WorkspaceIDs: workspaceIDs,
-		Judges:       serialized,
 	}
 	publishJudgeEvent(event)
 }

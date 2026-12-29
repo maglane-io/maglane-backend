@@ -19,7 +19,7 @@ func TestSaveSucceedsWhenRedisRefusesTheAnnouncement(t *testing.T) {
 	if redisURL == "" {
 		t.Skip("MAGLANE_TEST_REDIS_URL is not set")
 	}
-	withTempSettingsWorkingDir(t)
+	t.Chdir(t.TempDir())
 	resetConfigAfterTest(t)
 	options, err := redis.ParseURL(redisURL)
 	if err != nil {

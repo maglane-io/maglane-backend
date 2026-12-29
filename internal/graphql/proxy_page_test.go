@@ -9,8 +9,8 @@ import (
 
 	"maglane/internal/domain"
 	"maglane/internal/platform/pg"
+	testdb "maglane/internal/testkit/db"
 
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -30,10 +30,7 @@ func (l *graphQLProxyPageLog) Trace(_ context.Context, _ time.Time, sql func() (
 
 func TestBuildProxyPageReusesExactCountAndPreservesFailureCount(t *testing.T) {
 	queryLog := &graphQLProxyPageLog{Interface: logger.Default}
-	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{Logger: queryLog})
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := testdb.OpenUnmigratedSQLite(t, fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name()), &gorm.Config{Logger: queryLog})
 	if err := db.AutoMigrate(&domain.User{}, &domain.Workspace{}, &domain.Proxy{}, &domain.ManagedProxy{},
 		&domain.WorkspaceProxyFilterIndex{}, &domain.ProxyReputation{}, &domain.ProxyTag{}, &domain.ProxyTagAssignment{}); err != nil {
 		t.Fatal(err)

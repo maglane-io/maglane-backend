@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,20 +26,12 @@ func AssociateProxiesToScrapeSite(siteID uint64, proxies []domain.Proxy) error {
 
 	// ProxyScrapeSite inserts touch proxy_id, scrape_site_id and created_at columns.
 	const paramsPerRow = 3
-	chunkSize := MaxParamsPerBatch / paramsPerRow
-	if chunkSize > len(proxies) {
-		chunkSize = len(proxies)
-	}
+	const chunkSize = MaxParamsPerBatch / paramsPerRow
 
 	return pg.DB.Transaction(func(tx *gorm.DB) error {
-		for start := 0; start < len(proxies); start += chunkSize {
-			end := start + chunkSize
-			if end > len(proxies) {
-				end = len(proxies)
-			}
-
-			assoc := make([]domain.ProxyScrapeSite, 0, end-start)
-			for _, p := range proxies[start:end] {
+		for chunk := range slices.Chunk(proxies, chunkSize) {
+			assoc := make([]domain.ProxyScrapeSite, 0, len(chunk))
+			for _, p := range chunk {
 				if p.ID == 0 {
 					continue
 				}
@@ -162,11 +155,6 @@ func GetScrapeSiteDetail(userId uint, scrapeSiteId uint64) (*dto.ScrapeSiteDetai
 		}
 	}
 
-	var avgReputation *float32
-	if stats.AvgReputation.Valid {
-		avgReputation = new(float32(stats.AvgReputation.Float64))
-	}
-
 	var lastProxyAddedAt *time.Time
 	if stats.LastProxyAddedAt.Valid {
 		lastProxyAddedAt = new(stats.LastProxyAddedAt.Time)
@@ -195,20 +183,13 @@ func GetScrapeSiteDetail(userId uint, scrapeSiteId uint64) (*dto.ScrapeSiteDetai
 		AliveCount:           stats.AliveCount,
 		DeadCount:            stats.DeadCount,
 		UnknownCount:         stats.UnknownCount,
-		AvgReputation:        avgReputation,
+		AvgReputation:        nullFloat32Pointer(stats.AvgReputation),
 		LastProxyAddedAt:     lastProxyAddedAt,
 		LastCheckedAt:        lastCheckedAt,
 		ReputationBreakdown:  breakdown,
 	}
 
 	return detail, nil
-}
-
-func GetScrapeSiteProxyPage(userId uint, scrapeSiteId uint64, page int, pageSize int, search string, filters dto.ProxyListFilters) ([]dto.ProxyInfo, int64, error) {
-	return GetScrapeSiteProxyPageWithOptions(userId, scrapeSiteId, page, pageSize, search, filters, ProxyPageQueryOptions{
-		IncludeHealth:     true,
-		IncludeReputation: true,
-	})
 }
 
 func GetScrapeSiteProxyPageWithOptions(userId uint, scrapeSiteId uint64, page int, pageSize int, search string, filters dto.ProxyListFilters, options ProxyPageQueryOptions) ([]dto.ProxyInfo, int64, error) {
@@ -224,27 +205,7 @@ func GetScrapeSiteProxyPageWithOptions(userId uint, scrapeSiteId uint64, page in
 
 	options = normalizeProxyPageQueryOptions(options)
 
-	query := pg.DB.Table("user_proxy_filter_indexes ufi").
-		Select(
-			"ufi.proxy_id AS id, "+
-				"ufi.state AS state, "+
-				"ufi.pause_reason AS pause_reason, "+
-				"ufi.host AS ip_address, "+
-				"ufi.port AS port, "+
-				"ufi.estimated_type AS estimated_type, "+
-				"CASE WHEN cw.checker_dirty THEN 0 ELSE ufi.response_time END AS response_time, "+
-				"ufi.country AS country, "+
-				"CASE WHEN cw.checker_dirty THEN 'N/A' ELSE ufi.anonymity_level END AS anonymity_level, "+
-				"CASE WHEN cw.checker_dirty THEN FALSE ELSE ufi.alive END AS alive, "+
-				"CASE WHEN cw.checker_dirty THEN NULL ELSE ufi.health_overall END AS health_overall, "+
-				"CASE WHEN cw.checker_dirty THEN NULL ELSE ufi.health_http END AS health_http, "+
-				"CASE WHEN cw.checker_dirty THEN NULL ELSE ufi.health_https END AS health_https, "+
-				"CASE WHEN cw.checker_dirty THEN NULL ELSE ufi.health_socks4 END AS health_socks4, "+
-				"CASE WHEN cw.checker_dirty THEN NULL ELSE ufi.health_socks5 END AS health_socks5, "+
-				"ufi.latest_check AS latest_check, cw.checker_dirty AS checker_pending",
-		).
-		Joins("JOIN workspaces cw ON cw.id = ufi.workspace_id").
-		Where("ufi.workspace_id = ?", userId).
+	query := proxyPageQuery(userId).
 		Joins("JOIN proxy_scrape_site pss ON pss.proxy_id = ufi.proxy_id AND pss.scrape_site_id = ?", scrapeSiteId).
 		Joins("JOIN user_scrape_site uss ON uss.scrape_site_id = pss.scrape_site_id AND uss.workspace_id = ?", userId)
 
@@ -259,20 +220,20 @@ func GetScrapeSiteProxyPageWithOptions(userId uint, scrapeSiteId uint64, page in
 	normalizedSearch := strings.TrimSpace(search)
 
 	if normalizedSearch == "" {
-		offset := (page - 1) * pageSize
-		query = query.Offset(offset).Limit(pageSize)
-		if err := query.Scan(&rows).Error; err != nil {
-			return []dto.ProxyInfo{}, 0, err
-		}
+		query = query.Offset((page - 1) * pageSize).Limit(pageSize)
+	}
+	if err := query.Scan(&rows).Error; err != nil {
+		return []dto.ProxyInfo{}, 0, err
+	}
+	proxies := proxyInfoRowsToDTO(rows)
+	if options.IncludeReputation {
+		attachReputationsToProxyInfos(proxies)
+	}
+	if err := AttachProxyTagsToInfos(userId, proxies); err != nil {
+		return []dto.ProxyInfo{}, 0, err
+	}
 
-		proxies := proxyInfoRowsToDTO(rows)
-		if options.IncludeReputation {
-			attachReputationsToProxyInfos(proxies)
-		}
-		if err := AttachProxyTagsToInfos(userId, proxies); err != nil {
-			return []dto.ProxyInfo{}, 0, err
-		}
-
+	if normalizedSearch == "" {
 		var total int64
 		countQuery := pg.DB.Table("user_proxy_filter_indexes ufi").
 			Where("ufi.workspace_id = ?", userId).
@@ -288,17 +249,6 @@ func GetScrapeSiteProxyPageWithOptions(userId uint, scrapeSiteId uint64, page in
 		return proxies, total, nil
 	}
 
-	if err := query.Scan(&rows).Error; err != nil {
-		return []dto.ProxyInfo{}, 0, err
-	}
-
-	proxies := proxyInfoRowsToDTO(rows)
-	if options.IncludeReputation {
-		attachReputationsToProxyInfos(proxies)
-	}
-	if err := AttachProxyTagsToInfos(userId, proxies); err != nil {
-		return []dto.ProxyInfo{}, 0, err
-	}
 	filtered := filterProxiesBySearch(proxies, normalizedSearch)
 	total := int64(len(filtered))
 	start := (page - 1) * pageSize
@@ -306,11 +256,7 @@ func GetScrapeSiteProxyPageWithOptions(userId uint, scrapeSiteId uint64, page in
 		return []dto.ProxyInfo{}, total, nil
 	}
 
-	end := start + pageSize
-	if end > len(filtered) {
-		end = len(filtered)
-	}
-
+	end := min(start+pageSize, len(filtered))
 	return filtered[start:end], total, nil
 }
 

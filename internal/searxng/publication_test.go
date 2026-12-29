@@ -101,7 +101,7 @@ func TestServiceRunNow_DiscardsResultsWhenCanceledDuringTheLastProbe(t *testing.
 		Expander: noopExpander{},
 		Prober: probeFunc(func(context.Context, ProbeRequest) ProbeResult {
 			cancel()
-			return ProbeResult{Accepted: true, ProxyCount: 10, UniqueIPs: 10}
+			return ProbeResult{Accepted: true, UniqueIPs: 10}
 		}),
 		Sources:     sources,
 		ConfigFunc:  func() config.SearXNGPluginConfig { return cfg },

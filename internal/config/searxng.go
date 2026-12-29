@@ -107,59 +107,35 @@ func (c SearXNGPluginConfig) Validate() error {
 		return errors.New("SearXNG time range must be empty, day, week, month, or year")
 	}
 
-	if c.PagesPerQuery > maxSearXNGPagesPerQuery {
-		return fmt.Errorf("SearXNG pages per query must be between 1 and %d", maxSearXNGPagesPerQuery)
-	}
-	if c.Enabled && c.PagesPerQuery == 0 {
+	if c.PagesPerQuery > maxSearXNGPagesPerQuery || (c.Enabled && c.PagesPerQuery == 0) {
 		return fmt.Errorf("SearXNG pages per query must be between 1 and %d", maxSearXNGPagesPerQuery)
 	}
 
-	if c.IntervalMinutes > maxSearXNGIntervalMinutes || (c.IntervalMinutes > 0 && c.IntervalMinutes < minSearXNGIntervalMinutes) {
-		return fmt.Errorf("SearXNG interval must be between %d and %d minutes", minSearXNGIntervalMinutes, maxSearXNGIntervalMinutes)
-	}
-	if c.Enabled && c.IntervalMinutes < minSearXNGIntervalMinutes {
+	if c.IntervalMinutes > maxSearXNGIntervalMinutes || ((c.Enabled || c.IntervalMinutes > 0) && c.IntervalMinutes < minSearXNGIntervalMinutes) {
 		return fmt.Errorf("SearXNG interval must be between %d and %d minutes", minSearXNGIntervalMinutes, maxSearXNGIntervalMinutes)
 	}
 
-	if c.MaxActiveSources > maxSearXNGActiveSources {
-		return fmt.Errorf("SearXNG max active sources must be between 1 and %d", maxSearXNGActiveSources)
-	}
-	if c.Enabled && c.MaxActiveSources == 0 {
+	if c.MaxActiveSources > maxSearXNGActiveSources || (c.Enabled && c.MaxActiveSources == 0) {
 		return fmt.Errorf("SearXNG max active sources must be between 1 and %d", maxSearXNGActiveSources)
 	}
 
-	if c.MaxNewSourcesPerRun > maxSearXNGNewSourcesPerRun {
-		return fmt.Errorf("SearXNG max new sources per run must be between 1 and %d", maxSearXNGNewSourcesPerRun)
-	}
-	if c.Enabled && c.MaxNewSourcesPerRun == 0 {
+	if c.MaxNewSourcesPerRun > maxSearXNGNewSourcesPerRun || (c.Enabled && c.MaxNewSourcesPerRun == 0) {
 		return fmt.Errorf("SearXNG max new sources per run must be between 1 and %d", maxSearXNGNewSourcesPerRun)
 	}
 
-	if c.PruneEmptyFailures > maxSearXNGPruneFailures {
-		return fmt.Errorf("SearXNG prune empty failures threshold must be between 1 and %d", maxSearXNGPruneFailures)
-	}
-	if c.Enabled && c.PruneEmptyFailures == 0 {
+	if c.PruneEmptyFailures > maxSearXNGPruneFailures || (c.Enabled && c.PruneEmptyFailures == 0) {
 		return fmt.Errorf("SearXNG prune empty failures threshold must be between 1 and %d", maxSearXNGPruneFailures)
 	}
 
-	if c.PruneAfterHours > maxSearXNGPruneAfterHours {
-		return fmt.Errorf("SearXNG prune after hours must be between 1 and %d", maxSearXNGPruneAfterHours)
-	}
-	if c.Enabled && c.PruneAfterHours == 0 {
+	if c.PruneAfterHours > maxSearXNGPruneAfterHours || (c.Enabled && c.PruneAfterHours == 0) {
 		return fmt.Errorf("SearXNG prune after hours must be between 1 and %d", maxSearXNGPruneAfterHours)
 	}
 
-	if c.CooldownHours > maxSearXNGCooldownHours {
-		return fmt.Errorf("SearXNG cooldown hours must be between 1 and %d", maxSearXNGCooldownHours)
-	}
-	if c.Enabled && c.CooldownHours == 0 {
+	if c.CooldownHours > maxSearXNGCooldownHours || (c.Enabled && c.CooldownHours == 0) {
 		return fmt.Errorf("SearXNG cooldown hours must be between 1 and %d", maxSearXNGCooldownHours)
 	}
 
-	if c.RequestTimeoutMS > maxSearXNGRequestTimeoutMS || (c.RequestTimeoutMS > 0 && c.RequestTimeoutMS < minSearXNGRequestTimeoutMS) {
-		return fmt.Errorf("SearXNG request timeout must be between %d and %d ms", minSearXNGRequestTimeoutMS, maxSearXNGRequestTimeoutMS)
-	}
-	if c.Enabled && c.RequestTimeoutMS < minSearXNGRequestTimeoutMS {
+	if c.RequestTimeoutMS > maxSearXNGRequestTimeoutMS || ((c.Enabled || c.RequestTimeoutMS > 0) && c.RequestTimeoutMS < minSearXNGRequestTimeoutMS) {
 		return fmt.Errorf("SearXNG request timeout must be between %d and %d ms", minSearXNGRequestTimeoutMS, maxSearXNGRequestTimeoutMS)
 	}
 
@@ -376,15 +352,13 @@ func normalizeSearXNGStringList(values []string, lower bool) []string {
 		if trimmed == "" {
 			continue
 		}
-		key := trimmed
 		if lower {
 			trimmed = strings.ToLower(trimmed)
-			key = trimmed
 		}
-		if _, exists := seen[key]; exists {
+		if _, exists := seen[trimmed]; exists {
 			continue
 		}
-		seen[key] = struct{}{}
+		seen[trimmed] = struct{}{}
 		out = append(out, trimmed)
 	}
 	return out

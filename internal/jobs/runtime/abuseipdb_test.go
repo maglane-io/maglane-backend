@@ -26,7 +26,7 @@ func TestAbuseIPDBKeepsStoredReputationWhenTheResponseIsUnusable(t *testing.T) {
 			pg.DB = db
 			t.Cleanup(func() { pg.DB = previous })
 
-			withTempRuntimeWorkingDir(t)
+			t.Chdir(t.TempDir())
 			original := config.GetConfig()
 			t.Cleanup(func() {
 				if err := config.SetConfig(original); err != nil {

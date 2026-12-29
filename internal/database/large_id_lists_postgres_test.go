@@ -156,7 +156,7 @@ func TestScrapeSourceSearchBeyondBindLimitPostgres(t *testing.T) {
 		}
 	}
 
-	tagged, total, err := GetScrapeSiteProxyPage(workspace.ID, site.ID, 1, 20, "needle", dto.ProxyListFilters{})
+	tagged, total, err := GetScrapeSiteProxyPageWithOptions(workspace.ID, site.ID, 1, 20, "needle", dto.ProxyListFilters{}, ProxyPageQueryOptions{IncludeHealth: true, IncludeReputation: true})
 	if err != nil {
 		t.Fatalf("search by tag: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestScrapeSourceSearchBeyondBindLimitPostgres(t *testing.T) {
 		}
 	}
 
-	good, total, err := GetScrapeSiteProxyPage(workspace.ID, site.ID, 1, 20, "good", dto.ProxyListFilters{})
+	good, total, err := GetScrapeSiteProxyPageWithOptions(workspace.ID, site.ID, 1, 20, "good", dto.ProxyListFilters{}, ProxyPageQueryOptions{IncludeHealth: true, IncludeReputation: true})
 	if err != nil {
 		t.Fatalf("search by reputation: %v", err)
 	}

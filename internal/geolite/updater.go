@@ -44,8 +44,8 @@ type downloadTarget struct {
 }
 
 var downloadTargets = []downloadTarget{
-	{editionID: "GeoLite2-ASN", filename: GeoLiteASNFileName},
-	{editionID: "GeoLite2-Country", filename: GeoLiteCountryFileName},
+	{editionID: "GeoLite2-ASN", filename: geoLiteASNFilename},
+	{editionID: "GeoLite2-Country", filename: geoLiteCountryFilename},
 }
 
 // UpdateDatabases downloads the GeoLite datasets using the configured API key.

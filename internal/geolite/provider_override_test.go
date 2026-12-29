@@ -3,7 +3,6 @@ package geolite
 import (
 	"context"
 	"encoding/json"
-	"gorm.io/gorm"
 	"testing"
 	"time"
 
@@ -12,6 +11,9 @@ import (
 	"maglane/internal/domain"
 	"maglane/internal/ipgeolocation"
 	"maglane/internal/platform/pg"
+	testdb "maglane/internal/testkit/db"
+
+	"gorm.io/gorm"
 )
 
 func TestIPGeolocationWaitingForProviderPreservesExistingLabels(t *testing.T) {
@@ -152,7 +154,7 @@ func TestIPGeolocationProjectionIsBoundedAndAuthoritativePostgres(t *testing.T) 
 	if err != nil || len(updates) != 0 {
 		t.Fatal("refresh disagrees with provider cache", updates, err)
 	}
-	queries := &checkerScaleQueryLogger{Interface: db.Logger}
+	queries := &testdb.QueryRecorder{Interface: db.Logger}
 	pg.DB = db.Session(&gorm.Session{Logger: queries})
 	settings.Plugins.IPGeolocation.Enabled = false
 	if err := config.SetConfig(settings); err != nil {
@@ -161,7 +163,7 @@ func TestIPGeolocationProjectionIsBoundedAndAuthoritativePostgres(t *testing.T) 
 	if rows, err := database.LoadIPGeolocationOverrides(ctx, proxies); err != nil || len(rows) != 0 {
 		t.Fatal(rows, err)
 	}
-	if len(queries.queries) != 0 {
-		t.Fatal("disabled plugin added a query", queries.queries)
+	if len(queries.Queries) != 0 {
+		t.Fatal("disabled plugin added a query", queries.Queries)
 	}
 }

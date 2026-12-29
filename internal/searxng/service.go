@@ -468,13 +468,6 @@ func (s *Service) Status(ctx context.Context) (StatusSnapshot, error) {
 	}, nil
 }
 
-func (s *Service) ValidateTargetWorkspace(ctx context.Context, workspaceID uint, autoTagIDs []uint64) error {
-	if s == nil {
-		return errors.New("searxng: service is unavailable")
-	}
-	return s.store.ValidateTargetWorkspace(ctx, workspaceID, autoTagIDs)
-}
-
 func (s *Service) ListEligibleWorkspaces(ctx context.Context) ([]EligibleWorkspace, error) {
 	if s == nil {
 		return nil, errors.New("searxng: service is unavailable")

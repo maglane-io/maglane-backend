@@ -1,7 +1,6 @@
 package database
 
 import (
-	"context"
 	"strings"
 	"testing"
 	"time"
@@ -9,20 +8,10 @@ import (
 	"maglane/internal/api/dto"
 	"maglane/internal/domain"
 	"maglane/internal/platform/pg"
+	testdb "maglane/internal/testkit/db"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
-
-type proxyPageReadLogger struct {
-	logger.Interface
-	queries []string
-}
-
-func (l *proxyPageReadLogger) Trace(_ context.Context, _ time.Time, sql func() (string, int64), _ error) {
-	query, _ := sql()
-	l.queries = append(l.queries, query)
-}
 
 func TestProxyPageDefaultOrderKeepsLifecycleCountsAndPendingMasks(t *testing.T) {
 	db := setupProxyTagTestDB(t)
@@ -31,13 +20,7 @@ func TestProxyPageDefaultOrderKeepsLifecycleCountsAndPendingMasks(t *testing.T) 
 	}
 	workspace := domain.Workspace{Name: "Page owner", CheckerGeneration: 1}
 	other := domain.Workspace{Name: "Other owner", CheckerGeneration: 1}
-	if err := db.Create(&[]domain.Workspace{workspace, other}).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Order("id").First(&workspace).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Order("id DESC").First(&other).Error; err != nil {
+	if err := db.Create([]*domain.Workspace{&workspace, &other}).Error; err != nil {
 		t.Fatal(err)
 	}
 	checked := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
@@ -89,12 +72,12 @@ func TestProxyPageDefaultOrderKeepsLifecycleCountsAndPendingMasks(t *testing.T) 
 	if len(filtered) != 0 || total != 0 {
 		t.Fatalf("pending health filter returned rows=%v total=%d", filtered, total)
 	}
-	queryLog := &proxyPageReadLogger{Interface: logger.Default}
+	queryLog := &testdb.QueryRecorder{Interface: db.Logger}
 	pg.DB = db.Session(&gorm.Session{Logger: queryLog})
 	if count := GetWorkspaceProxyCount(workspace.ID); count != 3 {
 		t.Fatal("ownership count changed", count)
 	}
-	if len(queryLog.queries) != 1 || strings.Contains(strings.ToLower(queryLog.queries[0]), "join") || !strings.Contains(strings.ReplaceAll(queryLog.queries[0], "`", `"`), `FROM "user_proxies"`) {
-		t.Fatal("count no longer reads ownership directly", queryLog.queries)
+	if len(queryLog.Queries) != 1 || strings.Contains(strings.ToLower(queryLog.Queries[0]), "join") || !strings.Contains(strings.ReplaceAll(queryLog.Queries[0], "`", `"`), `FROM "user_proxies"`) {
+		t.Fatal("count no longer reads ownership directly", queryLog.Queries)
 	}
 }

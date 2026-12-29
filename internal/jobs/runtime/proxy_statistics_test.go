@@ -10,7 +10,8 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-func TestAddProxyStatistic_DropsWhenQueueStaysFullPastBlockTimeout(t *testing.T) {
+func setupMemoryStatisticQueue(t *testing.T, blockMS string) {
+	t.Helper()
 	originalQueue := proxyStatisticQueue
 	originalLastLog := proxyStatisticLastBackpressureLog.Load()
 	originalDropped := proxyStatisticDroppedCount.Load()
@@ -27,13 +28,17 @@ func TestAddProxyStatistic_DropsWhenQueueStaysFullPastBlockTimeout(t *testing.T)
 	})
 
 	t.Setenv(envProxyStatisticsRedisStreamEnabled, "false")
-	t.Setenv(envProxyStatisticsProducerBlockMS, "20")
+	t.Setenv(envProxyStatisticsProducerBlockMS, blockMS)
 	proxyStatisticStreamReady.Store(false)
 	proxyStatisticStreamCfg = proxyStatisticStreamConfig{}
 	proxyStatisticStreamClient = nil
 	proxyStatisticQueue = make(chan domain.ProxyStatistic, 1)
 	proxyStatisticLastBackpressureLog.Store(time.Now().Unix())
 	proxyStatisticDroppedCount.Store(0)
+}
+
+func TestAddProxyStatistic_DropsWhenQueueStaysFullPastBlockTimeout(t *testing.T) {
+	setupMemoryStatisticQueue(t, "20")
 	proxyStatisticQueue <- domain.ProxyStatistic{ProxyID: 1}
 
 	done := make(chan struct{})
@@ -61,29 +66,7 @@ func TestAddProxyStatistic_DropsWhenQueueStaysFullPastBlockTimeout(t *testing.T)
 }
 
 func TestAddProxyStatistic_EnqueuesWhenCapacityAvailable(t *testing.T) {
-	originalQueue := proxyStatisticQueue
-	originalLastLog := proxyStatisticLastBackpressureLog.Load()
-	originalDropped := proxyStatisticDroppedCount.Load()
-	originalReady := proxyStatisticStreamReady.Load()
-	originalCfg := proxyStatisticStreamCfg
-	originalClient := proxyStatisticStreamClient
-	t.Cleanup(func() {
-		proxyStatisticQueue = originalQueue
-		proxyStatisticLastBackpressureLog.Store(originalLastLog)
-		proxyStatisticDroppedCount.Store(originalDropped)
-		proxyStatisticStreamReady.Store(originalReady)
-		proxyStatisticStreamCfg = originalCfg
-		proxyStatisticStreamClient = originalClient
-	})
-
-	t.Setenv(envProxyStatisticsRedisStreamEnabled, "false")
-	t.Setenv(envProxyStatisticsProducerBlockMS, "50")
-	proxyStatisticStreamReady.Store(false)
-	proxyStatisticStreamCfg = proxyStatisticStreamConfig{}
-	proxyStatisticStreamClient = nil
-	proxyStatisticQueue = make(chan domain.ProxyStatistic, 1)
-	proxyStatisticLastBackpressureLog.Store(time.Now().Unix())
-	proxyStatisticDroppedCount.Store(0)
+	setupMemoryStatisticQueue(t, "50")
 
 	AddProxyStatistic(domain.ProxyStatistic{ProxyID: 42})
 
@@ -120,29 +103,7 @@ func TestAddProxyStatisticForWorkspacesCarriesWorkspaceAttribution(t *testing.T)
 }
 
 func TestAddProxyStatistic_EnqueuesWhenQueueFreedBeforeTimeout(t *testing.T) {
-	originalQueue := proxyStatisticQueue
-	originalLastLog := proxyStatisticLastBackpressureLog.Load()
-	originalDropped := proxyStatisticDroppedCount.Load()
-	originalReady := proxyStatisticStreamReady.Load()
-	originalCfg := proxyStatisticStreamCfg
-	originalClient := proxyStatisticStreamClient
-	t.Cleanup(func() {
-		proxyStatisticQueue = originalQueue
-		proxyStatisticLastBackpressureLog.Store(originalLastLog)
-		proxyStatisticDroppedCount.Store(originalDropped)
-		proxyStatisticStreamReady.Store(originalReady)
-		proxyStatisticStreamCfg = originalCfg
-		proxyStatisticStreamClient = originalClient
-	})
-
-	t.Setenv(envProxyStatisticsRedisStreamEnabled, "false")
-	t.Setenv(envProxyStatisticsProducerBlockMS, "300")
-	proxyStatisticStreamReady.Store(false)
-	proxyStatisticStreamCfg = proxyStatisticStreamConfig{}
-	proxyStatisticStreamClient = nil
-	proxyStatisticQueue = make(chan domain.ProxyStatistic, 1)
-	proxyStatisticLastBackpressureLog.Store(time.Now().Unix())
-	proxyStatisticDroppedCount.Store(0)
+	setupMemoryStatisticQueue(t, "300")
 	proxyStatisticQueue <- domain.ProxyStatistic{ProxyID: 1}
 
 	done := make(chan struct{})

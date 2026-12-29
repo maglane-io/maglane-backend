@@ -1,23 +1,8 @@
 package domain
 
-import (
-	"maglane/internal/api/dto"
-	"time"
-)
+import "time"
 
 var defaultProxyListColumns = []string{
-	"alive",
-	"ip_port",
-	"tags",
-	"response_time",
-	"estimated_type",
-	"country",
-	"reputation",
-	"latest_check",
-	"actions",
-}
-
-var defaultScrapeSourceProxyColumns = []string{
 	"alive",
 	"ip_port",
 	"tags",
@@ -94,33 +79,12 @@ type User struct {
 	CreatedAt   time.Time             `gorm:"autoCreateTime"`
 }
 
-func (u *User) ToUserSettings(workspaceJudges []dto.SimpleWorkspaceJudge, scrapingSources []string) dto.UserSettings {
-	return dto.UserSettings{
-		HTTPProtocol:               u.HTTPProtocol,
-		HTTPSProtocol:              u.HTTPSProtocol,
-		SOCKS4Protocol:             u.SOCKS4Protocol,
-		SOCKS5Protocol:             u.SOCKS5Protocol,
-		Timeout:                    u.Timeout,
-		Retries:                    u.Retries,
-		UseHttpsForSocks:           u.UseHttpsForSocks,
-		TransportProtocol:          u.TransportProtocol,
-		AutoRemoveFailingProxies:   u.AutoRemoveFailingProxies,
-		AutoRemoveFailureThreshold: u.AutoRemoveFailureThreshold,
-		FailureAction:              FailureActionPause,
-		SimpleUserJudges:           workspaceJudges,
-		ScrapingSources:            scrapingSources,
-		ProxyListColumns:           NormalizeProxyListColumns(u.ProxyListColumns.Clone()),
-		ScrapeSourceProxyColumns:   NormalizeScrapeSourceProxyColumns(u.ScrapeSourceProxyColumns.Clone()),
-		ScrapeSourceListColumns:    NormalizeScrapeSourceListColumns(u.ScrapeSourceListColumns.Clone()),
-	}
-}
-
 func NormalizeProxyListColumns(columns []string) []string {
 	return normalizeColumns(columns, defaultProxyListColumns, validProxyListColumns, canonicalProxyListColumn)
 }
 
 func NormalizeScrapeSourceProxyColumns(columns []string) []string {
-	return normalizeColumns(columns, defaultScrapeSourceProxyColumns, validProxyListColumns, canonicalProxyListColumn)
+	return NormalizeProxyListColumns(columns)
 }
 
 func NormalizeScrapeSourceListColumns(columns []string) []string {
@@ -169,23 +133,4 @@ func canonicalProxyListColumn(column string) string {
 	default:
 		return column
 	}
-}
-
-func (u *User) GetProtocolMap() map[string]int {
-	protocols := make(map[string]int)
-
-	if u.HTTPProtocol {
-		protocols["http"] = 1
-	}
-	if u.HTTPSProtocol {
-		protocols["https"] = 2
-	}
-	if u.SOCKS4Protocol {
-		protocols["socks4"] = 3
-	}
-	if u.SOCKS5Protocol {
-		protocols["socks5"] = 4
-	}
-
-	return protocols
 }

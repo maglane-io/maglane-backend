@@ -77,9 +77,9 @@ func TestDeleteOldProxyStatistics_PreservesLatestReferencedRows(t *testing.T) {
 		t.Fatalf("deleted rows = %d, want 1", deleted)
 	}
 
-	assertProxyStatisticExists(t, db, oldReferenced.ID, true)
-	assertProxyStatisticExists(t, db, deletableOld.ID, false)
-	assertProxyStatisticExists(t, db, recent.ID, true)
+	assertRetentionRow(t, db, &domain.ProxyStatistic{}, oldReferenced.ID, true)
+	assertRetentionRow(t, db, &domain.ProxyStatistic{}, deletableOld.ID, false)
+	assertRetentionRow(t, db, &domain.ProxyStatistic{}, recent.ID, true)
 }
 
 func TestPruneProxyStatisticResponseBodies_PrunesOldBodiesOnly(t *testing.T) {
@@ -190,18 +190,13 @@ func createProxyStatisticRetentionFixture(t *testing.T, db *gorm.DB) (domain.Pro
 	return proxy, protocol, judge
 }
 
-func assertProxyStatisticExists(t *testing.T, db *gorm.DB, id uint64, want bool) {
+func assertRetentionRow[ID uint | uint64](t *testing.T, db *gorm.DB, model any, id ID, want bool) {
 	t.Helper()
-
 	var count int64
-	if err := db.Model(&domain.ProxyStatistic{}).Where("id = ?", id).Count(&count).Error; err != nil {
-		t.Fatalf("count proxy statistic %d: %v", id, err)
+	if err := db.Model(model).Where("id = ?", id).Count(&count).Error; err != nil {
+		t.Fatalf("count %T %d: %v", model, id, err)
 	}
-
-	if want && count == 0 {
-		t.Fatalf("proxy statistic %d was unexpectedly deleted", id)
-	}
-	if !want && count != 0 {
-		t.Fatalf("proxy statistic %d still exists", id)
+	if (count != 0) != want {
+		t.Fatalf("%T %d: count = %d, want present = %t", model, id, count, want)
 	}
 }

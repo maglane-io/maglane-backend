@@ -62,7 +62,7 @@ func TestStatisticsNamespaceMigrationReplaysCommittedPendingWithoutDuplicate(t *
 	var ids []string
 	appendStreamMessagesToBuffer(ctx, pending[:1], &buffer, &ids, client, legacy)
 	// Simulate a crash after a durable commit and before XACK.
-	if _, ok := flushProxyStatisticsContext(ctx, &buffer); !ok {
+	if !flushProxyStatisticsContext(ctx, &buffer) {
 		t.Fatal("could not commit pre-rename result")
 	}
 	if err := client.XAdd(ctx, &redis.XAddArgs{Stream: legacy.streamKey, Values: pending[0].Values}).Err(); err != nil {

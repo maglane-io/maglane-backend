@@ -59,14 +59,22 @@ func TestTaggedAssignmentsShareProfileBudgetAndCaptureSettings(t *testing.T) {
 	}
 	var statistics []domain.ProxyStatistic
 	enqueueProxyStatistic = func(stat domain.ProxyStatistic, _ []uint) { statistics = append(statistics, stat) }
-	NewRuntime(checkpace.NewPacer()).processJudgeAssignments(refreshed, assignments, success, map[uint]bool{}, maxTimeout, maxRetries, false)
+	if err := NewRuntime(checkpace.NewPacer()).processJudgeAssignments(refreshed, assignments, success, map[uint]bool{}, maxTimeout, maxRetries, false); err != nil {
+		t.Fatal(err)
+	}
 	if calls["http"] != [2]uint16{1200, 0} || calls["socks5"] != [2]uint16{1200, 0} {
 		t.Fatal(calls)
 	}
+	want := map[int]string{1: capturedKeys[0], 4: capturedKeys[3]}
 	for _, stat := range statistics {
-		if stat.CheckEvidence[0].ConfigKey != capturedKeys[stat.ProtocolID-1] {
-			t.Fatal("in-flight settings changed")
+		key, ok := want[stat.ProtocolID]
+		if !ok || len(stat.CheckEvidence) != 1 || stat.CheckEvidence[0].WorkspaceID != 1 || stat.CheckEvidence[0].ConfigKey != key {
+			t.Fatalf("unexpected evidence for protocol %d: %+v", stat.ProtocolID, stat.CheckEvidence)
 		}
+		delete(want, stat.ProtocolID)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing statistics for protocols %v", want)
 	}
 	// Empty selection creates no check and therefore no failure event.
 	assignments, _, checks, _, _ = buildRequestAssignments(refreshed, nil)

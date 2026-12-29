@@ -25,7 +25,7 @@ func (f ipGeoTransport) RoundTrip(r *http.Request) (*http.Response, error) { ret
 
 func setIPGeoRuntimeConfig(t *testing.T, cfg config.IPGeolocationPluginConfig) {
 	t.Helper()
-	withTempRuntimeWorkingDir(t)
+	t.Chdir(t.TempDir())
 	original := config.GetConfig()
 	t.Cleanup(func() {
 		if err := config.SetConfig(original); err != nil {

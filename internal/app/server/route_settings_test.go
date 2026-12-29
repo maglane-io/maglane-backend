@@ -202,7 +202,7 @@ func TestGraphQLRejectsUnsupportedScrapingSourcesInput(t *testing.T) {
 }
 
 func TestSettingsAPIsRejectBlockedJudges(t *testing.T) {
-	withTempServerWorkingDir(t)
+	t.Chdir(t.TempDir())
 	original := config.GetConfig()
 	t.Cleanup(func() {
 		if err := config.SetConfig(original); err != nil {

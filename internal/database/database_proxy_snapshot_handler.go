@@ -149,19 +149,6 @@ func ScrapedProxyCountByWorkspace(tx *gorm.DB, workspaceIDs []uint) (map[uint]in
 	return counts, nil
 }
 
-func GetCurrentScrapedProxyCount(workspaceID uint) int64 {
-	if pg.DB == nil {
-		return 0
-	}
-
-	counts, err := ScrapedProxyCountByWorkspace(pg.DB, []uint{workspaceID})
-	if err != nil {
-		return 0
-	}
-
-	return counts[workspaceID]
-}
-
 type ProxySnapshotCountSummary struct {
 	Current  int64
 	Increase int64

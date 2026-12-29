@@ -175,77 +175,43 @@ func ReplaceBlacklistData(ctx context.Context, ips []domain.BlacklistedIP, range
 		return 0, 0, nil
 	}
 
-	if len(cleanRanges) == 0 {
-		if dsn := pg.GetDSN(); dsn != "" {
-			if ipCount, rangeCount, err := replaceBlacklistWithCopy(ctx, dsn, cleanIPs, cleanRanges); err == nil {
-				return ipCount, rangeCount, nil
-			}
+	if dsn := pg.GetDSN(); len(cleanRanges) == 0 && dsn != "" {
+		if err := replaceBlacklistWithCopy(ctx, dsn, cleanIPs); err == nil {
+			return len(cleanIPs), 0, nil
 		}
 	}
-
-	ipCount, rangeCount, err := replaceBlacklistWithBatches(ctx, cleanIPs, cleanRanges)
-	return ipCount, rangeCount, err
+	return replaceBlacklistWithBatches(ctx, cleanIPs, cleanRanges)
 }
 
-func replaceBlacklistWithCopy(ctx context.Context, dsn string, ips []domain.BlacklistedIP, ranges []domain.BlacklistedRange) (int, int, error) {
+func replaceBlacklistWithCopy(ctx context.Context, dsn string, ips []domain.BlacklistedIP) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
 	conn, err := pg.ConnectNative(ctx, dsn)
 	if err != nil {
-		return 0, 0, err
+		return err
 	}
 	defer conn.Close(ctx)
 
 	tx, err := conn.Begin(ctx)
 	if err != nil {
-		return 0, 0, err
+		return err
 	}
 	defer tx.Rollback(ctx)
 
 	if _, err := tx.Exec(ctx, "TRUNCATE TABLE blacklisted_ips, blacklisted_ranges RESTART IDENTITY"); err != nil {
-		return 0, 0, err
+		return err
 	}
 
-	if len(ips) > 0 {
-		rows := make([][]any, len(ips))
-		for i := range ips {
-			rows[i] = []any{ips[i].IP, ips[i].Source}
-		}
-		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"blacklisted_ips"}, []string{"ip", "source"}, pgx.CopyFromRows(rows)); err != nil {
-			return 0, 0, err
-		}
+	rows := make([][]any, len(ips))
+	for i := range ips {
+		rows[i] = []any{ips[i].IP, ips[i].Source}
 	}
-
-	rangeInserted := 0
-	if len(ranges) > 0 {
-		rows := make([][]any, 0, len(ranges))
-		emptyCIDR := 0
-		for i := range ranges {
-			cidr := strings.TrimSpace(ranges[i].CIDR)
-			if cidr == "" {
-				emptyCIDR++
-				continue
-			}
-			rows = append(rows, []any{cidr, ranges[i].Source})
-		}
-		if emptyCIDR > 0 {
-			log.Warn("Blacklist ranges missing CIDR", "count", emptyCIDR)
-		}
-		if len(rows) > 0 {
-			if _, err := tx.CopyFrom(ctx, pgx.Identifier{"blacklisted_ranges"}, []string{"cidr", "source"}, pgx.CopyFromRows(rows)); err != nil {
-				return 0, 0, err
-			}
-			rangeInserted = len(rows)
-		}
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"blacklisted_ips"}, []string{"ip", "source"}, pgx.CopyFromRows(rows)); err != nil {
+		return err
 	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return 0, 0, err
-	}
-
-	return len(ips), rangeInserted, nil
+	return tx.Commit(ctx)
 }
 
 func replaceBlacklistWithBatches(ctx context.Context, ips []domain.BlacklistedIP, ranges []domain.BlacklistedRange) (int, int, error) {

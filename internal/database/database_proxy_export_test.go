@@ -8,6 +8,7 @@ import (
 
 	"maglane/internal/api/dto"
 	"maglane/internal/domain"
+	testdb "maglane/internal/testkit/db"
 )
 
 func TestProxyExportBatchesAndCancellation(t *testing.T) {
@@ -19,7 +20,7 @@ func TestProxyExportBatchesAndCancellation(t *testing.T) {
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatal(err)
 	}
-	createTestWorkspaceForUser(t, db, user)
+	testdb.CreateWorkspaceForUser(t, db, user)
 	var want []uint64
 	for i := 0; i < 5; i++ {
 		proxy := domain.Proxy{IP: "192.0.2.1", Port: uint16(8000 + i)}
@@ -34,7 +35,7 @@ func TestProxyExportBatchesAndCancellation(t *testing.T) {
 		}
 		want = append(want, proxy.ID)
 	}
-	settings := dto.ExportSettings{Filter: true, ProxyStatus: "alive"}
+	settings := dto.ExportSettings{ProxySelection: dto.ProxySelection{Filter: true, ProxyStatus: "alive"}}
 	var got []uint64
 	var sizes []int
 	err := StreamProxiesForExport(context.Background(), user.ID, settings, 2, func(batch []domain.Proxy) error {

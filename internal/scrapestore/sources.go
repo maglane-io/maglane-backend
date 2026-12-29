@@ -1,14 +1,18 @@
 package scrapestore
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
 	"github.com/charmbracelet/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	"strings"
-	"time"
 
 	"maglane/internal/api/dto"
 	"maglane/internal/config"
@@ -87,20 +91,16 @@ func saveScrapingSources(ctx context.Context, userID uint, sources []string, mod
 		sites = make([]domain.ScrapeSite, 0, len(sources))
 		siteIDs := make([]uint64, 0, len(sources))
 
-		// Load the user and existing associations
 		var user domain.Workspace
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Preload("ScrapeSites").First(&user, userID).Error; err != nil {
 			return err
 		}
 
-		existing := make(map[string]struct{}, len(user.ScrapeSites))
+		seen := make(map[string]struct{}, len(user.ScrapeSites)+len(sources))
 		for _, s := range user.ScrapeSites {
-			existing[s.URL] = struct{}{}
+			seen[s.URL] = struct{}{}
 		}
 
-		seen := make(map[string]struct{}, len(sources))
-
-		// Create or find each ScrapeSite that is not already associated
 		for _, raw := range sources {
 			trimmed := strings.TrimSpace(raw)
 			if trimmed == "" || !support.IsValidURL(trimmed) {
@@ -108,9 +108,6 @@ func saveScrapingSources(ctx context.Context, userID uint, sources []string, mod
 			}
 			if config.IsWebsiteBlocked(trimmed) {
 				log.Info("Skipped blocked scrape source", "url", trimmed)
-				continue
-			}
-			if _, ok := existing[trimmed]; ok {
 				continue
 			}
 			if _, ok := seen[trimmed]; ok {
@@ -127,7 +124,6 @@ func saveScrapingSources(ctx context.Context, userID uint, sources []string, mod
 			siteIDs = append(siteIDs, site.ID)
 		}
 
-		// Append only new associations
 		if len(sites) > 0 {
 			associations := make([]domain.WorkspaceScrapeSite, 0, len(sites))
 			for _, site := range sites {
@@ -140,7 +136,6 @@ func saveScrapingSources(ctx context.Context, userID uint, sources []string, mod
 				return err
 			}
 
-			// Reload newly touched sites with Users preloaded
 			var loaded []domain.ScrapeSite
 			if err := tx.
 				Preload("Workspaces", database.PreloadWorkspaceIDsOnly).
@@ -191,11 +186,7 @@ func GetAllScrapeSites() ([]domain.ScrapeSite, error) {
 }
 
 func GetAllScrapeSiteCountOfUser(userId uint) int64 {
-	return GetAllScrapeSiteCountOfUserWithSearch(userId, "")
-}
-
-func GetAllScrapeSiteCountOfUserWithSearch(userId uint, search string) int64 {
-	return GetAllScrapeSiteCountOfUserWithSearchAndFilters(userId, search, dto.ScrapeSourceListFilters{})
+	return GetAllScrapeSiteCountOfUserWithSearchAndFilters(userId, "", dto.ScrapeSourceListFilters{})
 }
 
 func GetAllScrapeSiteCountOfUserWithSearchAndFilters(userId uint, search string, filters dto.ScrapeSourceListFilters) int64 {
@@ -208,15 +199,7 @@ func GetAllScrapeSiteCountOfUserWithSearchAndFilters(userId uint, search string,
 }
 
 func GetScrapeSiteInfoPage(userId uint, page int) []dto.ScrapeSiteInfo {
-	return GetScrapeSiteInfoPageWithSearch(userId, page, "")
-}
-
-func GetScrapeSiteInfoPageWithSearch(userId uint, page int, search string) []dto.ScrapeSiteInfo {
-	return GetScrapeSiteInfoPageWithSearchAndFilters(userId, page, search, dto.ScrapeSourceListFilters{})
-}
-
-func GetScrapeSiteInfoPageWithSearchAndFilters(userId uint, page int, search string, filters dto.ScrapeSourceListFilters) []dto.ScrapeSiteInfo {
-	return GetScrapeSiteInfoPageWithOptions(userId, page, scrapeSitesPerPage, search, filters, ScrapeSourcePageQueryOptions{})
+	return GetScrapeSiteInfoPageWithOptions(userId, page, scrapeSitesPerPage, "", dto.ScrapeSourceListFilters{}, ScrapeSourcePageQueryOptions{})
 }
 
 type ScrapeSourcePageQueryOptions struct {
@@ -224,13 +207,8 @@ type ScrapeSourcePageQueryOptions struct {
 	SortOrder string
 }
 
-func GetScrapeSiteInfoPageWithOptions(userId uint, page int, pageSize int, search string, filters dto.ScrapeSourceListFilters, options ScrapeSourcePageQueryOptions) []dto.ScrapeSiteInfo {
-	page, pageSize = normalizeScrapeSitePage(page, pageSize)
-	offset := (page - 1) * pageSize
-
-	var results []dto.ScrapeSiteInfo
-
-	query := buildScrapeSiteInfoQuery(userId).Select(
+func scrapeSiteInfoRows(userId uint) *gorm.DB {
+	return buildScrapeSiteInfoQuery(userId).Select(
 		"usss.scrape_site_id AS id, " +
 			"usss.url AS url, " +
 			"usss.proxy_count AS proxy_count, " +
@@ -239,6 +217,15 @@ func GetScrapeSiteInfoPageWithOptions(userId uint, page int, pageSize int, searc
 			"CASE WHEN cw.checker_dirty THEN usss.proxy_count ELSE usss.unknown_count END AS unknown_count, " +
 			"usss.added_at AS added_at, uss.fetch_mode, uss.last_scraped_at, uss.last_scrape_status, uss.last_scrape_error, uss.last_scrape_proxy_count",
 	)
+}
+
+func GetScrapeSiteInfoPageWithOptions(userId uint, page int, pageSize int, search string, filters dto.ScrapeSourceListFilters, options ScrapeSourcePageQueryOptions) []dto.ScrapeSiteInfo {
+	page, pageSize = normalizeScrapeSitePage(page, pageSize)
+	offset := (page - 1) * pageSize
+
+	var results []dto.ScrapeSiteInfo
+
+	query := scrapeSiteInfoRows(userId)
 
 	query = applyScrapeSiteSearch(query, search)
 	query = applyScrapeSiteListFilters(query, filters)
@@ -286,47 +273,20 @@ func normalizeScrapeSitePage(page int, pageSize int) (int, int) {
 func GetScrapeSiteInfoForExport(userId uint, settings dto.ScrapeSourceExportSettings) ([]dto.ScrapeSiteInfo, error) {
 	var results []dto.ScrapeSiteInfo
 
-	query := buildScrapeSiteInfoQuery(userId).Select(
-		"usss.scrape_site_id AS id, " +
-			"usss.url AS url, " +
-			"usss.proxy_count AS proxy_count, " +
-			"CASE WHEN cw.checker_dirty THEN 0 ELSE usss.alive_count END AS alive_count, " +
-			"CASE WHEN cw.checker_dirty THEN 0 ELSE usss.dead_count END AS dead_count, " +
-			"CASE WHEN cw.checker_dirty THEN usss.proxy_count ELSE usss.unknown_count END AS unknown_count, " +
-			"usss.added_at AS added_at, uss.fetch_mode, uss.last_scraped_at, uss.last_scrape_status, uss.last_scrape_error, uss.last_scrape_proxy_count",
-	)
+	query := scrapeSiteInfoRows(userId)
 
 	if len(settings.ScrapeSources) > 0 {
 		query = query.Where("usss.scrape_site_id IN ?", settings.ScrapeSources)
 	}
 
 	if settings.Filter {
-		protocols := scrapeSourceProtocolsForExport(settings)
-		if len(protocols) > 0 {
-			query = query.Where("usss.protocol_key IN ?", protocols)
-		}
-		proxyCount := settings.ProxyCount
-		if proxyCount == 0 {
-			proxyCount = settings.MinProxyCount
-		}
-		if proxyCount > 0 {
-			if exportCountOperator(settings.ProxyCountOperator, settings.ProxyCountMode) == "<" {
-				query = query.Where("usss.proxy_count < ?", proxyCount)
-			} else {
-				query = query.Where("usss.proxy_count > ?", proxyCount)
-			}
-		}
-		aliveCount := settings.AliveCount
-		if aliveCount == 0 {
-			aliveCount = settings.MinAliveCount
-		}
-		if aliveCount > 0 {
-			if exportCountOperator(settings.AliveCountOperator, "") == "<" {
-				query = query.Where("CASE WHEN cw.checker_dirty THEN 0 ELSE usss.alive_count END < ?", aliveCount)
-			} else {
-				query = query.Where("CASE WHEN cw.checker_dirty THEN 0 ELSE usss.alive_count END > ?", aliveCount)
-			}
-		}
+		query = applyScrapeSiteListFilters(query, dto.ScrapeSourceListFilters{
+			Protocols:          scrapeSourceProtocolsForExport(settings),
+			ProxyCount:         cmp.Or(settings.ProxyCount, settings.MinProxyCount),
+			ProxyCountOperator: exportCountOperator(settings.ProxyCountOperator, settings.ProxyCountMode),
+			AliveCount:         cmp.Or(settings.AliveCount, settings.MinAliveCount),
+			AliveCountOperator: settings.AliveCountOperator,
+		})
 	}
 
 	err := query.Order("usss.added_at DESC").Scan(&results).Error
@@ -334,10 +294,6 @@ func GetScrapeSiteInfoForExport(userId uint, settings dto.ScrapeSourceExportSett
 }
 
 func scrapeSourceProtocolsForExport(settings dto.ScrapeSourceExportSettings) []string {
-	if !settings.Filter {
-		return nil
-	}
-
 	protocols := make([]string, 0, 2)
 	if settings.Http {
 		protocols = append(protocols, "http")
@@ -427,24 +383,10 @@ func DeleteScrapeSiteRelation(userId uint, scrapeSite []int) (int64, []domain.Sc
 		return 0, nil, nil
 	}
 
-	chunkSize := pg.DeleteChunkSize
-	if chunkSize > len(scrapeSite) {
-		chunkSize = len(scrapeSite)
-	}
-	if chunkSize <= 0 {
-		chunkSize = len(scrapeSite)
-	}
-
 	var totalDeleted int64
 	orphanSet := make(map[uint64]struct{})
 
-	for start := 0; start < len(scrapeSite); start += chunkSize {
-		end := start + chunkSize
-		if end > len(scrapeSite) {
-			end = len(scrapeSite)
-		}
-
-		chunk := scrapeSite[start:end]
+	for chunk := range slices.Chunk(scrapeSite, pg.DeleteChunkSize) {
 		result := pg.DB.
 			Where("scrape_site_id IN ?", chunk).
 			Where("workspace_id = ?", userId).
@@ -479,11 +421,7 @@ func DeleteScrapeSiteRelation(userId uint, scrapeSite []int) (int64, []domain.Sc
 		return totalDeleted, nil, nil
 	}
 
-	uniqueIDs := make([]uint64, 0, len(orphanSet))
-	for id := range orphanSet {
-		uniqueIDs = append(uniqueIDs, id)
-	}
-
+	uniqueIDs := slices.Collect(maps.Keys(orphanSet))
 	var orphans []domain.ScrapeSite
 	if err := pg.DB.Where("id IN ?", uniqueIDs).Find(&orphans).Error; err != nil {
 		return totalDeleted, nil, err
@@ -647,16 +585,6 @@ func DeleteOrphanScrapeSites(ctx context.Context) (int64, error) {
 	}
 
 	return result.RowsAffected, nil
-}
-
-func ScrapeSiteHasUsers(siteID uint64) (bool, error) {
-	var count int64
-	if err := pg.DB.Model(&domain.WorkspaceScrapeSite{}).
-		Where("scrape_site_id = ?", siteID).
-		Count(&count).Error; err != nil {
-		return false, err
-	}
-	return count > 0, nil
 }
 
 // GetScrapeSiteSubscriptions reads current ownership and mode. Queue payloads

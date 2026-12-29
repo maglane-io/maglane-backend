@@ -3,15 +3,16 @@ package database
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"maglane/internal/domain"
+	"maglane/internal/platform/pg"
 	"maglane/internal/platform/schema"
 	"maglane/internal/readmodel"
+	testdb "maglane/internal/testkit/db"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
@@ -42,7 +43,7 @@ func boundaryFixture(t *testing.T, routes int) (*gorm.DB, domain.Workspace, []ui
 	if err := db.Create(&workspace).Error; err != nil {
 		t.Fatal(err)
 	}
-	ensureTestWorkspaceConfigIDs(t, db, &workspace)
+	testdb.EnsureWorkspaceConfigIDs(t, db, &workspace)
 	if err := db.Exec(`INSERT INTO proxies (id,host,port,country,estimated_type)
 SELECT n,'192.0.2.' || n%250,8080,'','' FROM generate_series(1,?::bigint) n`, routes).Error; err != nil {
 		t.Fatal(err)
@@ -74,20 +75,9 @@ func setBoundaryEvidence(t *testing.T, handle *gorm.DB, workspace domain.Workspa
 	if err := handle.Exec(`INSERT INTO proxy_latest_statistics (workspace_id,config_id,proxy_id,protocol_id,alive,statistic_id,checked_at)
 SELECT ?,?,id,1,?,id,? FROM unnest(?::bigint[]) id ORDER BY id
 ON CONFLICT (workspace_id,config_id,proxy_id,protocol_id) DO UPDATE SET alive=EXCLUDED.alive, checked_at=EXCLUDED.checked_at`,
-		workspace.ID, workspace.CheckerHTTPConfigID, alive, at, pgArray(ids)).Error; err != nil {
+		workspace.ID, workspace.CheckerHTTPConfigID, alive, at, pg.UintArrayLiteral(ids)).Error; err != nil {
 		t.Fatal(err)
 	}
-}
-
-func pgArray(ids []uint64) string {
-	out := "{"
-	for i, id := range ids {
-		if i > 0 {
-			out += ","
-		}
-		out += fmt.Sprint(id)
-	}
-	return out + "}"
 }
 
 func countFilterRows(t *testing.T, handle *gorm.DB, workspaceID uint, alive bool) int64 {

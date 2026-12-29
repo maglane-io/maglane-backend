@@ -8,20 +8,16 @@ import (
 	"maglane/internal/platform/pg"
 	"maglane/internal/platform/schema"
 	"maglane/internal/security"
+	testdb "maglane/internal/testkit/db"
 
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
-func TestProxyAccessStorageKeepsCaseSensitiveCredentialsOnUserRelation(t *testing.T) {
-	t.Setenv("PROXY_ENCRYPTION_KEY", "proxy-access-storage-test-key")
-	security.ResetProxyCipherForTests()
-	t.Cleanup(security.ResetProxyCipherForTests)
+func setupProxyAccessStorage(t *testing.T) *gorm.DB {
+	t.Helper()
+	testdb.UseProxyEncryptionKey(t)
 
-	db, err := gorm.Open(sqlite.Open("file:proxy-access-storage?mode=memory&cache=shared"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open database: %v", err)
-	}
+	db := testdb.OpenUnmigratedSQLite(t, "file:"+t.Name()+"?mode=memory&cache=shared", &gorm.Config{})
 	if err := schema.ConfigureWorkspaceJoinTables(db); err != nil {
 		t.Fatalf("configure workspace join tables: %v", err)
 	}
@@ -41,6 +37,11 @@ func TestProxyAccessStorageKeepsCaseSensitiveCredentialsOnUserRelation(t *testin
 	previousDB := pg.DB
 	pg.DB = db
 	t.Cleanup(func() { pg.DB = previousDB })
+	return db
+}
+
+func TestProxyAccessStorageKeepsCaseSensitiveCredentialsOnUserRelation(t *testing.T) {
+	db := setupProxyAccessStorage(t)
 
 	users := []domain.User{
 		{Email: "first@example.test", Password: "hash", Role: "user"},
@@ -51,7 +52,7 @@ func TestProxyAccessStorageKeepsCaseSensitiveCredentialsOnUserRelation(t *testin
 	}
 	workspaces := make([]domain.Workspace, 0, len(users))
 	for _, user := range users {
-		workspaces = append(workspaces, createTestWorkspaceForUser(t, db, user))
+		workspaces = append(workspaces, testdb.CreateWorkspaceForUser(t, db, user))
 	}
 
 	first := domain.Proxy{Port: 8080, Username: "CaseUser", Password: "CaseSecret", Country: "N/A", EstimatedType: "N/A"}
@@ -98,39 +99,13 @@ func TestProxyAccessStorageKeepsCaseSensitiveCredentialsOnUserRelation(t *testin
 }
 
 func TestProxyAccessStoragePersistsIPv6Address(t *testing.T) {
-	t.Setenv("PROXY_ENCRYPTION_KEY", "proxy-access-storage-ipv6-test-key")
-	security.ResetProxyCipherForTests()
-	t.Cleanup(security.ResetProxyCipherForTests)
-
-	db, err := gorm.Open(sqlite.Open("file:proxy-access-storage-ipv6?mode=memory&cache=shared"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open database: %v", err)
-	}
-	if err := schema.ConfigureWorkspaceJoinTables(db); err != nil {
-		t.Fatalf("configure workspace join tables: %v", err)
-	}
-	if err := db.AutoMigrate(&domain.ManagedProxy{}); err != nil {
-		t.Fatalf("migrate managed proxy schema: %v", err)
-	}
-	if err := db.AutoMigrate(
-		&domain.User{},
-		&domain.Workspace{},
-		&domain.WorkspaceMembership{},
-		&domain.WorkspaceSubscription{},
-		&domain.Proxy{},
-	); err != nil {
-		t.Fatalf("migrate database: %v", err)
-	}
-
-	previousDB := pg.DB
-	pg.DB = db
-	t.Cleanup(func() { pg.DB = previousDB })
+	db := setupProxyAccessStorage(t)
 
 	user := domain.User{Email: "ipv6@example.test", Password: "hash", Role: "user"}
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	workspace := createTestWorkspaceForUser(t, db, user)
+	workspace := testdb.CreateWorkspaceForUser(t, db, user)
 
 	proxy := domain.Proxy{Port: 8080, Country: "N/A", EstimatedType: "N/A"}
 	if err := proxy.SetIP("2001:0db8::42"); err != nil {
@@ -152,39 +127,13 @@ func TestProxyAccessStoragePersistsIPv6Address(t *testing.T) {
 }
 
 func TestProxyAccessStoragePersistsProviderHostname(t *testing.T) {
-	t.Setenv("PROXY_ENCRYPTION_KEY", "proxy-access-storage-hostname-test-key")
-	security.ResetProxyCipherForTests()
-	t.Cleanup(security.ResetProxyCipherForTests)
-
-	db, err := gorm.Open(sqlite.Open("file:proxy-access-storage-hostname?mode=memory&cache=shared"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open database: %v", err)
-	}
-	if err := schema.ConfigureWorkspaceJoinTables(db); err != nil {
-		t.Fatalf("configure workspace join tables: %v", err)
-	}
-	if err := db.AutoMigrate(&domain.ManagedProxy{}); err != nil {
-		t.Fatalf("migrate managed proxy schema: %v", err)
-	}
-	if err := db.AutoMigrate(
-		&domain.User{},
-		&domain.Workspace{},
-		&domain.WorkspaceMembership{},
-		&domain.WorkspaceSubscription{},
-		&domain.Proxy{},
-	); err != nil {
-		t.Fatalf("migrate database: %v", err)
-	}
-
-	previousDB := pg.DB
-	pg.DB = db
-	t.Cleanup(func() { pg.DB = previousDB })
+	db := setupProxyAccessStorage(t)
 
 	user := domain.User{Email: "hostname@example.test", Password: "hash", Role: "user"}
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	workspace := createTestWorkspaceForUser(t, db, user)
+	workspace := testdb.CreateWorkspaceForUser(t, db, user)
 
 	proxy := domain.Proxy{Port: 3128, Country: "N/A", EstimatedType: "N/A"}
 	if err := proxy.SetHost("Gateway.Provider.Example."); err != nil {

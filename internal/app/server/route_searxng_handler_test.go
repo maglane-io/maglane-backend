@@ -19,7 +19,7 @@ import (
 func setupSearXNGServerTest(t *testing.T) (adminWS domain.Workspace, userWS domain.Workspace, svc *searxng.Service) {
 	t.Helper()
 	setupUserRegistrationTestDB(t)
-	withTempServerWorkingDir(t)
+	t.Chdir(t.TempDir())
 	t.Setenv("JWT_SECRET", "searxng-route-test-secret")
 	t.Setenv("AUTH_REVOCATION_FAIL_OPEN", "true")
 
@@ -76,17 +76,18 @@ func setupSearXNGServerTest(t *testing.T) (adminWS domain.Workspace, userWS doma
 
 func TestSearXNGRoutes_RequireAdminRole(t *testing.T) {
 	adminWS, _, svc := setupSearXNGServerTest(t)
-	routes := searxngRoutes{service: svc}
+	mux := http.NewServeMux()
+	registerSearXNGRoutes(mux, svc)
+	handler := http.StripPrefix("/api", mux)
 
 	endpoints := []struct {
 		method  string
 		path    string
-		handler http.HandlerFunc
 		adminOK int
 	}{
-		{http.MethodGet, "/api/plugins/searxng/status", routes.getStatus, http.StatusOK},
-		{http.MethodGet, "/api/plugins/searxng/workspaces", routes.listEligibleWorkspaces, http.StatusOK},
-		{http.MethodPost, "/api/plugins/searxng/run", routes.runNow, http.StatusBadRequest}, // disabled by default
+		{http.MethodGet, "/api/plugins/searxng/status", http.StatusOK},
+		{http.MethodGet, "/api/plugins/searxng/workspaces", http.StatusOK},
+		{http.MethodPost, "/api/plugins/searxng/run", http.StatusBadRequest}, // disabled by default
 	}
 
 	for _, ep := range endpoints {
@@ -100,7 +101,7 @@ func TestSearXNGRoutes_RequireAdminRole(t *testing.T) {
 				req.Header.Set("Authorization", "Bearer "+token)
 			}
 			rec := httptest.NewRecorder()
-			auth.IsAdmin(ep.handler).ServeHTTP(rec, req)
+			handler.ServeHTTP(rec, req)
 
 			want := map[string]int{"": http.StatusUnauthorized, "user": http.StatusForbidden, "admin": ep.adminOK}[role]
 			if rec.Code != want {

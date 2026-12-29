@@ -12,6 +12,13 @@ judge, protocol, transport, timeout and retry budget share one assignment.
 `A` is the number of assignments in the cycle, and `R` the number of outbound
 requests including retries.
 
+The redundancy cleanup adds **0 cryptographic operations, 0 JSON encodes,
+0 Redis commands and 0 database queries per check**. Worker sizing runs at
+startup and then on the dispatcher's 15-second tick, never per check, and the
+shared Redis client closes once at shutdown. Removing the unused statistics
+result map leaves admission, persistence and acknowledgement unchanged. Current
+and legacy queue payloads follow the same decode paths.
+
 ## Default configuration
 
 `PROXY_QUEUE_ENCRYPT_CREDENTIALS=false`, Redis statistics stream enabled,

@@ -9,6 +9,7 @@ import (
 
 	"maglane/internal/domain"
 	"maglane/internal/platform/schema"
+	testdb "maglane/internal/testkit/db"
 
 	"gorm.io/gorm"
 )
@@ -19,7 +20,7 @@ func seedEvidencePrunePointers(t *testing.T, db *gorm.DB, count int) domain.Work
 	if err := db.Create(&workspace).Error; err != nil {
 		t.Fatal(err)
 	}
-	ensureTestWorkspaceConfigIDs(t, db, &workspace)
+	testdb.EnsureWorkspaceConfigIDs(t, db, &workspace)
 	if err := db.Create(&domain.Protocol{ID: 1, Name: "http"}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +49,7 @@ func seedEvidencePrunePointers(t *testing.T, db *gorm.DB, count int) domain.Work
 func TestCheckerEvidencePrunePagePortableFallback(t *testing.T) {
 	db := setupRotatingProxyTestDB(t)
 	w := seedEvidencePrunePointers(t, db, 3)
-	obsoleteID := ensureTestConfigID(t, db, w.ID, "obsolete")
+	obsoleteID := testdb.EnsureConfigID(t, db, w.ID, "obsolete")
 	if err := db.Exec(`UPDATE proxy_latest_statistics SET config_id=? WHERE proxy_id=2`, obsoleteID).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -67,11 +68,11 @@ func TestCheckerEvidencePrunePagesPreserveKeysAndOwnersPostgres(t *testing.T) {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}
-		ensureTestWorkspaceConfigIDs(t, db, row)
+		testdb.EnsureWorkspaceConfigIDs(t, db, row)
 	}
-	obsoleteID := ensureTestConfigID(t, db, w.ID, "obsolete")
-	overrideID := ensureTestConfigID(t, db, w.ID, "override")
-	dirtyObsoleteID := ensureTestConfigID(t, db, dirty.ID, "obsolete")
+	obsoleteID := testdb.EnsureConfigID(t, db, w.ID, "obsolete")
+	overrideID := testdb.EnsureConfigID(t, db, w.ID, "override")
+	dirtyObsoleteID := testdb.EnsureConfigID(t, db, dirty.ID, "obsolete")
 	for _, statement := range []struct {
 		sql  string
 		args []any
@@ -132,13 +133,13 @@ func TestCheckerEvidencePruneCursorFinishesAndRevisitsPostgres(t *testing.T) {
 	if _, err := PruneObsoleteCheckerEvidencePage(canceled, first.Next, 3); err == nil {
 		t.Fatal("canceled page succeeded")
 	}
-	nextID := ensureTestConfigID(t, db, w.ID, "next")
+	nextID := testdb.EnsureConfigID(t, db, w.ID, "next")
 	if err := db.Model(&w).Updates(map[string]any{"checker_http_key": "next", "checker_http_config_id": nextID}).Error; err != nil {
 		t.Fatal(err)
 	}
 	// This append sorts beyond the captured upper key. It must not postpone
 	// completion or the next visit to invalidations behind the current cursor.
-	orphanObsoleteID := ensureTestConfigID(t, db, 999, "obsolete")
+	orphanObsoleteID := testdb.EnsureConfigID(t, db, 999, "obsolete")
 	if err := db.Exec(`INSERT INTO proxy_latest_statistics (workspace_id,config_id,proxy_id,protocol_id,statistic_id,checked_at,alive) VALUES (999,?,12,1,12,CURRENT_TIMESTAMP,TRUE)`, orphanObsoleteID).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +181,7 @@ func TestCheckerEvidencePruneCursorFinishesAndRevisitsPostgres(t *testing.T) {
 func TestCheckerEvidencePruneWithConcurrentHistoryRetentionPostgres(t *testing.T) {
 	db := setupProxyIngestionPostgresTest(t)
 	w := seedEvidencePrunePointers(t, db, 48)
-	obsoleteID := ensureTestConfigID(t, db, w.ID, "obsolete")
+	obsoleteID := testdb.EnsureConfigID(t, db, w.ID, "obsolete")
 	if err := db.Exec(`UPDATE proxy_latest_statistics SET config_id=? WHERE proxy_id%2=0`, obsoleteID).Error; err != nil {
 		t.Fatal(err)
 	}

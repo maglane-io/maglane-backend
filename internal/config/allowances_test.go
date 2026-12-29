@@ -6,7 +6,7 @@ import (
 )
 
 func TestDefaultSettingsShipMonthlyAllowances(t *testing.T) {
-	withTempSettingsWorkingDir(t)
+	t.Chdir(t.TempDir())
 	resetConfigAfterTest(t)
 
 	if err := ReadSettings(); err != nil {
@@ -25,7 +25,7 @@ func TestDefaultSettingsShipMonthlyAllowances(t *testing.T) {
 }
 
 func TestReadSettingsCapturesLegacyTimersForConversion(t *testing.T) {
-	withTempSettingsWorkingDir(t)
+	t.Chdir(t.TempDir())
 	resetConfigAfterTest(t)
 
 	legacy := `{"checker":{"checker_timer":{"hours":5}},"scraper":{"scraper_timer":{"hours":10}}}`
@@ -53,7 +53,7 @@ func TestReadSettingsCapturesLegacyTimersForConversion(t *testing.T) {
 }
 
 func TestReadSettingsIgnoresLegacyTimersOnceAllowancesExist(t *testing.T) {
-	withTempSettingsWorkingDir(t)
+	t.Chdir(t.TempDir())
 	resetConfigAfterTest(t)
 
 	current := `{"checker":{"checker_timer":{"hours":5},"monthly_checks_per_workspace":42},"scraper":{"scraper_timer":{"hours":10},"monthly_scrapes_per_workspace":7}}`

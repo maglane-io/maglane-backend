@@ -23,18 +23,6 @@ const (
 	defaultAliveHistoryDays        = 1
 )
 
-func buildProxyHistory(workspaceID uint, limit int) []map[string]interface{} {
-	entries := database.GetProxyHistoryEntries(workspaceID, limit)
-	result := make([]map[string]interface{}, 0, len(entries))
-	for _, entry := range entries {
-		result = append(result, map[string]interface{}{
-			"count":      entry.Count,
-			"recordedAt": entry.RecordedAt,
-		})
-	}
-	return result
-}
-
 func recentProxyCheckMaps(entries []dto.ProxyRecentCheck) []map[string]interface{} {
 	result := make([]map[string]interface{}, 0, len(entries))
 	for _, entry := range entries {
@@ -76,10 +64,6 @@ func fastestAliveProxyMaps(entries []dto.ProxyFastestAlive) []map[string]interfa
 }
 
 func buildProxySnapshots(entries []dto.ProxySnapshotEntry) []map[string]interface{} {
-	if len(entries) == 0 {
-		return []map[string]interface{}{}
-	}
-
 	result := make([]map[string]interface{}, 0, len(entries))
 	for _, entry := range entries {
 		result = append(result, map[string]interface{}{
@@ -119,24 +103,20 @@ func withLatestAliveCount(entries []dto.ProxySnapshotEntry, view dashboard.View)
 	return ensureLatestAliveSnapshot(entries, *count, *view.HealthCollectedAt)
 }
 
-func clampPositiveLimit(limit, max int) int {
+func dashboardLimit(args map[string]any, fallback, maximum int) int {
+	limit, _ := args["limit"].(int)
 	if limit <= 0 {
-		return 0
+		return fallback
 	}
-	if limit > max {
-		return max
-	}
-	return limit
+	return min(limit, maximum)
 }
 
 // dashboardTypes holds the GraphQL types of the dashboard fields of Viewer.
 type dashboardTypes struct {
 	dashboardViewType           *gql.Object
-	fastestAliveProxyType       *gql.Object
 	proxyHistoryType            *gql.Object
 	proxySnapshotCollectionType *gql.Object
 	proxySnapshotType           *gql.Object
-	recentProxyCheckType        *gql.Object
 }
 
 func newDashboardTypes() dashboardTypes {
@@ -224,7 +204,7 @@ func newDashboardTypes() dashboardTypes {
 	})
 
 	dashboardViewType := newDashboardViewType(dashboardReputationBreakdownType, countryBreakdownType, judgeValidProxyType, recentProxyCheckType, fastestAliveProxyType)
-	return dashboardTypes{dashboardViewType: dashboardViewType, fastestAliveProxyType: fastestAliveProxyType, proxyHistoryType: proxyHistoryType, proxySnapshotCollectionType: proxySnapshotCollectionType, proxySnapshotType: proxySnapshotType, recentProxyCheckType: recentProxyCheckType}
+	return dashboardTypes{dashboardViewType: dashboardViewType, proxyHistoryType: proxyHistoryType, proxySnapshotCollectionType: proxySnapshotCollectionType, proxySnapshotType: proxySnapshotType}
 }
 
 // dashboardViewerFields are the fields this feature adds to the Viewer type.
@@ -272,12 +252,9 @@ func dashboardViewerFields(types dashboardTypes, views *dashboard.Service) gql.F
 				"limit": &gql.ArgumentConfig{Type: gql.Int},
 			},
 			Resolve: func(p gql.ResolveParams) (interface{}, error) {
-				limit := defaultViewerProxyHistoryLimit
-				if raw, ok := p.Args["limit"].(int); ok && raw > 0 {
-					limit = clampPositiveLimit(raw, maxViewerProxyHistoryLimit)
-				}
+				limit := dashboardLimit(p.Args, defaultViewerProxyHistoryLimit, maxViewerProxyHistoryLimit)
 				if data, ok := p.Source.(*viewerData); ok {
-					return buildProxyHistory(data.workspace.ID, limit), nil
+					return buildProxySnapshots(database.GetProxyHistoryEntries(data.workspace.ID, limit)), nil
 				}
 				return []map[string]interface{}{}, nil
 			},
@@ -288,10 +265,7 @@ func dashboardViewerFields(types dashboardTypes, views *dashboard.Service) gql.F
 				"limit": &gql.ArgumentConfig{Type: gql.Int},
 			},
 			Resolve: func(p gql.ResolveParams) (interface{}, error) {
-				limit := 0
-				if raw, ok := p.Args["limit"].(int); ok && raw > 0 {
-					limit = clampPositiveLimit(raw, maxViewerProxySnapshotLimit)
-				}
+				limit := dashboardLimit(p.Args, 0, maxViewerProxySnapshotLimit)
 				if data, ok := p.Source.(*viewerData); ok {
 					// The latest point is the dashboard snapshot's alive count,
 					// resolved once per request with dashboardView and stamped

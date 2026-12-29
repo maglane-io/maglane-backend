@@ -33,7 +33,7 @@ func TestRotatorEvidencePreservesWorkspaceEligibility(t *testing.T) {
 		if err := db.Create(workspace).Error; err != nil {
 			t.Fatal(err)
 		}
-		ensureTestWorkspaceConfigIDs(t, db, workspace)
+		testdb.EnsureWorkspaceConfigIDs(t, db, workspace)
 	}
 	for id := uint64(1); id <= 12; id++ {
 		if err := db.Create(&domain.Proxy{ID: id, IP: fmt.Sprintf("192.0.2.%d", id), Port: 8080}).Error; err != nil {
@@ -62,7 +62,7 @@ func TestRotatorEvidencePreservesWorkspaceEligibility(t *testing.T) {
 		{WorkspaceID: a.ID, ProxyID: 3, ProtocolID: 1, ConfigKey: "override-a", Transport: "tcp"},
 		{WorkspaceID: a.ID, ProxyID: 12, ProtocolID: 1, ConfigKey: "", Transport: "tcp"},
 	} {
-		plan.ConfigID = ensureTestConfigID(t, db, plan.WorkspaceID, plan.ConfigKey)
+		plan.ConfigID = testdb.EnsureConfigID(t, db, plan.WorkspaceID, plan.ConfigKey)
 		if err := db.Create(&plan).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -70,7 +70,7 @@ func TestRotatorEvidencePreservesWorkspaceEligibility(t *testing.T) {
 	addLatest := func(workspaceID uint, proxyID uint64, key, transport string, alive bool) {
 		t.Helper()
 		row := domain.ProxyLatestStatistic{WorkspaceID: workspaceID, ProxyID: proxyID,
-			ConfigID: ensureTestConfigID(t, db, workspaceID, key), ConfigKey: key, ProtocolID: 1, TransportProtocol: transport, Alive: alive,
+			ConfigID: testdb.EnsureConfigID(t, db, workspaceID, key), ConfigKey: key, ProtocolID: 1, TransportProtocol: transport, Alive: alive,
 			StatisticID: proxyID, CheckedAt: time.Now().UTC()}
 		if err := db.Create(&row).Error; err != nil {
 			t.Fatal(err)
@@ -162,8 +162,8 @@ func TestRotatorEvidenceScopesSharedInventoryPostgres(t *testing.T) {
 		if err := db.Create(&workspaces[i]).Error; err != nil {
 			t.Fatal(err)
 		}
-		ensureTestWorkspaceConfigIDs(t, db, &workspaces[i])
-		ensureTestConfigID(t, db, workspaces[i].ID, "obsolete")
+		testdb.EnsureWorkspaceConfigIDs(t, db, &workspaces[i])
+		testdb.EnsureConfigID(t, db, workspaces[i].ID, "obsolete")
 	}
 	// Bulk-load this isolated synthetic schema as pg_restore does, then validate
 	// the original foreign keys before measuring either query.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -477,7 +478,7 @@ func runProxyStatisticsWorker(ctx context.Context) {
 			if len(buffer) == 0 {
 				return
 			}
-			if !flushStatisticsBuffer(&buffer) {
+			if !flushProxyStatisticsContext(context.Background(), &buffer) {
 				// Retain volatile work while Runtime.Shutdown waits. Its actual
 				// outer deadline reports failure if this worker cannot drain.
 				waitForStatisticsRetry(context.Background())
@@ -490,7 +491,7 @@ func runProxyStatisticsWorker(ctx context.Context) {
 			return
 		}
 		if retryFlush || len(buffer) >= statisticsBatchThreshold {
-			if _, flushed := flushProxyStatisticsContext(ctx, &buffer); !flushed {
+			if !flushProxyStatisticsContext(ctx, &buffer) {
 				retryFlush = true
 				if !waitForStatisticsRetry(ctx) {
 					return
@@ -507,8 +508,7 @@ func runProxyStatisticsWorker(ctx context.Context) {
 		case stat := <-proxyStatisticQueue:
 			buffer = append(buffer, stat)
 		case <-flushTimer.C:
-			_, flushed := flushProxyStatisticsContext(ctx, &buffer)
-			retryFlush = !flushed
+			retryFlush = !flushProxyStatisticsContext(ctx, &buffer)
 			flushTimer.Reset(statisticsFlushInterval)
 		}
 	}
@@ -769,7 +769,7 @@ func flushStreamStatisticsBuffer(ctx context.Context, buffer *[]domain.ProxyStat
 	if !ackReadyStreamStatistics(flushCtx, *buffer, messageIDs, client, cfg) {
 		return false
 	}
-	_, flushed := flushProxyStatisticsContext(flushCtx, buffer)
+	flushed := flushProxyStatisticsContext(flushCtx, buffer)
 	acked := ackReadyStreamStatistics(flushCtx, *buffer, messageIDs, client, cfg)
 	return flushed && acked && len(*buffer) == 0 && len(*messageIDs) == 0
 }
@@ -813,20 +813,8 @@ func ackReadyStreamStatistics(ctx context.Context, remaining []domain.ProxyStati
 // call. The count is the successfully handled prefix of messageIDs, including
 // IDs already gone from Redis, so callers retain only the unfinished suffix.
 func ackAndDeleteStreamMessageIDs(ctx context.Context, messageIDs []string, client *redis.Client, cfg proxyStatisticStreamConfig) (int, error) {
-	if len(messageIDs) == 0 {
-		return 0, nil
-	}
-
 	ackedCount := 0
-	for start := 0; start < len(messageIDs); start += statisticsStreamAckBatchCap {
-		end := start + statisticsStreamAckBatchCap
-		if end > len(messageIDs) {
-			end = len(messageIDs)
-		}
-		ids := messageIDs[start:end]
-		if len(ids) == 0 {
-			continue
-		}
+	for ids := range slices.Chunk(messageIDs, statisticsStreamAckBatchCap) {
 		args := make([]any, 0, len(ids)+1)
 		args = append(args, cfg.groupName)
 		for _, id := range ids {
@@ -841,20 +829,9 @@ func ackAndDeleteStreamMessageIDs(ctx context.Context, messageIDs []string, clie
 	return ackedCount, nil
 }
 
-func flushStatisticsBuffer(buffer *[]domain.ProxyStatistic) bool {
-	_, flushed := flushProxyStatistics(buffer)
-	return flushed
-}
-
 func resolveStatisticsIngestWorkers() int {
 	workers := support.GetEnvInt(envProxyStatisticsIngestWorkers, defaultStatisticsIngestWorkers)
-	if workers <= 0 {
-		return 1
-	}
-	if workers > maxStatisticsIngestWorkers {
-		return maxStatisticsIngestWorkers
-	}
-	return workers
+	return min(maxStatisticsIngestWorkers, max(1, workers))
 }
 
 // A nonpositive setting means no timed wait in memory fallback. The stream block
@@ -867,17 +844,13 @@ func resolveStatisticsProducerMaxBlock() time.Duration {
 	return time.Duration(ms) * time.Millisecond
 }
 
-func flushProxyStatistics(buffer *[]domain.ProxyStatistic) ([]uint64, bool) {
-	return flushProxyStatisticsContext(context.Background(), buffer)
-}
-
 // flushProxyStatisticsContext commits bounded original prefixes under one shared
 // deadline. A failed suffix remains buffered; earlier durable prefixes are never
 // reinserted, including identity-free memory results. Empty/replayed/deleted
 // prefixes also finish their original inputs without claiming new history rows.
-func flushProxyStatisticsContext(ctx context.Context, buffer *[]domain.ProxyStatistic) ([]uint64, bool) {
+func flushProxyStatisticsContext(ctx context.Context, buffer *[]domain.ProxyStatistic) bool {
 	if len(*buffer) == 0 {
-		return nil, true
+		return true
 	}
 
 	toInsert := *buffer
@@ -889,20 +862,12 @@ func flushProxyStatisticsContext(ctx context.Context, buffer *[]domain.ProxyStat
 	preparedStats, originalPositions, err := prepareProxyStatistics(dbCtx, toInsert)
 	if err != nil {
 		log.Error("Failed to prepare proxy statistics", "error", err)
-		return nil, false
-	}
-	committed := make(map[uint64]struct{})
-	committedIDs := func() []uint64 {
-		ids := make([]uint64, 0, len(committed))
-		for id := range committed {
-			ids = append(ids, id)
-		}
-		return ids
+		return false
 	}
 	preparedEnd := 0
 	for start := 0; start < len(toInsert); {
 		if dbCtx.Err() != nil {
-			return committedIDs(), false
+			return false
 		}
 		count, potentialLatestRows := boundedStatisticsPrefix(toInsert[start:])
 		end := start + count
@@ -917,12 +882,7 @@ func flushProxyStatisticsContext(ctx context.Context, buffer *[]domain.ProxyStat
 		batchSize := database.CalculateProxyStatisticBatchSize(len(page))
 		if err := database.InsertProxyStatistics(dbCtx, page, batchSize); err != nil {
 			log.Error("Failed to insert proxy statistics", "error", err, "count", len(page), "potential_latest_rows", potentialLatestRows)
-			return committedIDs(), false
-		}
-		for _, stat := range page {
-			if stat.ProxyID != 0 {
-				committed[stat.ProxyID] = struct{}{}
-			}
+			return false
 		}
 		// Release durable payloads before another page can fail. The prepared
 		// slice can alias the original slice when every route still exists.
@@ -934,7 +894,7 @@ func flushProxyStatisticsContext(ctx context.Context, buffer *[]domain.ProxyStat
 
 	*buffer = nil
 	log.Debug("Inserted proxy statistics", "seconds", time.Since(start).Seconds(), "count", len(preparedStats))
-	return committedIDs(), true
+	return true
 }
 
 func boundedStatisticsPrefix(stats []domain.ProxyStatistic) (int, int) {

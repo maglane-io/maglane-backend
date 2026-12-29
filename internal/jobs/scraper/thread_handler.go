@@ -28,7 +28,6 @@ import (
 var (
 	currentThreads atomic.Uint32
 	stopThread     = make(chan struct{}) // signals a worker to exit
-	scraperNow     = time.Now
 )
 
 const (
@@ -413,8 +412,7 @@ func recordScrapeResult(site domain.ScrapeSite, mode, status string, count int, 
 }
 
 func logScrapeQueuePopError(err error) {
-	now := scraperNow()
-	emit, suppressed := shouldEmitScrapePopErrorLog(now)
+	emit, suppressed := shouldEmitScrapePopErrorLog(time.Now())
 	if !emit {
 		return
 	}
@@ -485,9 +483,6 @@ func autoThreadCount(cfg config.Config, snapshot *checkpace.Snapshot) uint32 {
 	}
 	if threads > uint64(maxThreads) {
 		threads = uint64(maxThreads)
-	}
-	if threads > math.MaxUint32 {
-		threads = math.MaxUint32
 	}
 	return uint32(threads)
 }
@@ -576,24 +571,12 @@ func enqueueScrapedHTML(ctx context.Context, site domain.ScrapeSite, html, mode 
 
 func resolvePostProcessWorkers() int {
 	workers := support.GetEnvInt(envPostProcessWorkers, defaultPostProcessWorkers)
-	if workers < 1 {
-		return 1
-	}
-	if workers > maxPostProcessWorkers {
-		return maxPostProcessWorkers
-	}
-	return workers
+	return min(maxPostProcessWorkers, max(1, workers))
 }
 
 func resolvePostProcessQueueSize() int {
 	size := support.GetEnvInt(envPostProcessQueueSize, defaultPostProcessQueueSize)
-	if size < 1 {
-		return 1
-	}
-	if size > maxPostProcessQueueSize {
-		return maxPostProcessQueueSize
-	}
-	return size
+	return min(maxPostProcessQueueSize, max(1, size))
 }
 
 /* ─────────────────────────────  downstream handlers  ────────────────────── */

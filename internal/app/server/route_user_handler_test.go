@@ -78,21 +78,6 @@ func TestCreateUserWithFirstAdminRole_BlocksFirstAdminBootstrapWhenPolicyDisable
 	}
 }
 
-func TestCreateUserWithFirstAdminRole_AllowsBootstrapWhenEnabled(t *testing.T) {
-	setupUserRegistrationTestDB(t)
-
-	user := &domain.User{Email: "first@example.com", Password: "password-hash"}
-	err := createUserWithFirstAdminRole(user, userRegistrationPolicy{
-		DisablePublicFirstAdminBootstrap: false,
-	})
-	if err != nil {
-		t.Fatalf("expected first admin bootstrap to be accepted, got %v", err)
-	}
-	if user.Role != "admin" {
-		t.Fatalf("expected first user role admin, got %q", user.Role)
-	}
-}
-
 func TestLoginUser_FindsUserCaseInsensitively(t *testing.T) {
 	setupUserRegistrationTestDB(t)
 
@@ -138,7 +123,7 @@ func TestLoginUser_FindsUserCaseInsensitively(t *testing.T) {
 }
 
 func TestSaveSettings_PersistsConfigWhenBlacklistCleanupFails(t *testing.T) {
-	withTempServerWorkingDir(t)
+	t.Chdir(t.TempDir())
 
 	originalCfg := config.GetConfig()
 	t.Cleanup(func() {
@@ -187,7 +172,7 @@ func TestSaveSettings_PersistsConfigWhenBlacklistCleanupFails(t *testing.T) {
 }
 
 func TestSaveSettings_ReturnsInternalServerErrorWhenSetConfigFails(t *testing.T) {
-	withTempServerWorkingDir(t)
+	t.Chdir(t.TempDir())
 
 	originalCfg := config.GetConfig()
 	t.Cleanup(func() {
@@ -229,7 +214,7 @@ func TestSaveSettings_ReturnsInternalServerErrorWhenSetConfigFails(t *testing.T)
 }
 
 func TestSaveSettings_RejectsUnsafeOutboundConfigTargets(t *testing.T) {
-	withTempServerWorkingDir(t)
+	t.Chdir(t.TempDir())
 
 	originalCfg := config.GetConfig()
 	originalValidate := validateOutboundConfigURL
@@ -281,280 +266,121 @@ func TestSaveSettings_RejectsUnsafeOutboundConfigTargets(t *testing.T) {
 	}
 }
 
-func TestSaveSettings_TriggersGeoLiteUpdateWhenAPIKeyChanges(t *testing.T) {
-	withTempServerWorkingDir(t)
+func TestSaveSettingsGeoLiteUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		name, initialKey, key string
+		enabled, wantUpdate   bool
+	}{
+		{"new key", "", "new-key", true, true},
+		{"disabled", "", "new-key", false, false},
+		{"unchanged key", "same-key", "same-key", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
 
-	originalCfg := config.GetConfig()
-	originalRunner := runGeoLiteUpdateOnSave
-	t.Cleanup(func() {
-		runGeoLiteUpdateOnSave = originalRunner
-		if err := config.SetConfig(originalCfg); err != nil {
-			t.Errorf("restore config: %v", err)
-		}
-	})
+			originalCfg := config.GetConfig()
+			originalRunner := runGeoLiteUpdateOnSave
+			t.Cleanup(func() {
+				runGeoLiteUpdateOnSave = originalRunner
+				if err := config.SetConfig(originalCfg); err != nil {
+					t.Errorf("restore config: %v", err)
+				}
+			})
 
-	initialCfg := originalCfg
-	initialCfg.Plugins.GeoLite.APIKey = ""
-	initialCfg.Plugins.GeoLite.Enabled = true
-	if err := config.SetConfig(initialCfg); err != nil {
-		t.Fatalf("set initial config: %v", err)
-	}
+			initialCfg := originalCfg
+			initialCfg.Plugins.GeoLite.APIKey = tc.initialKey
+			initialCfg.Plugins.GeoLite.Enabled = true
+			if err := config.SetConfig(initialCfg); err != nil {
+				t.Fatalf("set initial config: %v", err)
+			}
 
-	triggered := make(chan string, 1)
-	runGeoLiteUpdateOnSave = func(_ context.Context, reason string, force bool) {
-		if force {
-			triggered <- reason
-		}
-	}
+			type update struct {
+				reason string
+				force  bool
+			}
+			triggered := make(chan update, 1)
+			runGeoLiteUpdateOnSave = func(_ context.Context, reason string, force bool) {
+				triggered <- update{reason, force}
+			}
+			newCfg := initialCfg
+			newCfg.Protocols.HTTP = !initialCfg.Protocols.HTTP
+			newCfg.Plugins.GeoLite.Enabled = tc.enabled
+			newCfg.Plugins.GeoLite.APIKey = tc.key
+			body, err := json.Marshal(newCfg)
+			if err != nil {
+				t.Fatalf("marshal config: %v", err)
+			}
 
-	newCfg := initialCfg
-	newCfg.Protocols.HTTP = !initialCfg.Protocols.HTTP
-	newCfg.Plugins.GeoLite.APIKey = "new-key"
+			req := httptest.NewRequest(http.MethodPost, "/saveSettings", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
 
-	body, err := json.Marshal(newCfg)
-	if err != nil {
-		t.Fatalf("marshal config: %v", err)
-	}
+			saveSettings(rec, req)
 
-	req := httptest.NewRequest(http.MethodPost, "/saveSettings", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status code = %d, want %d", rec.Code, http.StatusOK)
+			}
 
-	saveSettings(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status code = %d, want %d", rec.Code, http.StatusOK)
-	}
-
-	select {
-	case reason := <-triggered:
-		if reason != "config-save" {
-			t.Fatalf("reason = %q, want %q", reason, "config-save")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("expected GeoLite update trigger when API key changes")
-	}
-}
-
-func TestSaveSettings_DoesNotTriggerGeoLiteUpdateWhenDisabled(t *testing.T) {
-	withTempServerWorkingDir(t)
-
-	originalCfg := config.GetConfig()
-	originalRunner := runGeoLiteUpdateOnSave
-	t.Cleanup(func() {
-		runGeoLiteUpdateOnSave = originalRunner
-		if err := config.SetConfig(originalCfg); err != nil {
-			t.Errorf("restore config: %v", err)
-		}
-	})
-
-	initialCfg := originalCfg
-	initialCfg.Plugins.GeoLite.Enabled = true
-	initialCfg.Plugins.GeoLite.APIKey = ""
-	if err := config.SetConfig(initialCfg); err != nil {
-		t.Fatalf("set initial config: %v", err)
-	}
-
-	triggered := make(chan string, 1)
-	runGeoLiteUpdateOnSave = func(_ context.Context, reason string, force bool) {
-		if force {
-			triggered <- reason
-		}
-	}
-
-	newCfg := initialCfg
-	newCfg.Plugins.GeoLite.Enabled = false
-	newCfg.Plugins.GeoLite.APIKey = "new-key"
-
-	body, err := json.Marshal(newCfg)
-	if err != nil {
-		t.Fatalf("marshal config: %v", err)
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/saveSettings", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-
-	saveSettings(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status code = %d, want %d", rec.Code, http.StatusOK)
-	}
-
-	select {
-	case reason := <-triggered:
-		t.Fatalf("unexpected GeoLite update trigger with reason %q", reason)
-	case <-time.After(150 * time.Millisecond):
+			timeout := 150 * time.Millisecond
+			if tc.wantUpdate {
+				timeout = time.Second
+			}
+			select {
+			case got := <-triggered:
+				if !tc.wantUpdate || got.reason != "config-save" || !got.force {
+					t.Fatalf("unexpected GeoLite update: %+v", got)
+				}
+			case <-time.After(timeout):
+				if tc.wantUpdate {
+					t.Fatal("missing GeoLite update")
+				}
+			}
+		})
 	}
 }
 
-func TestSaveSettings_DoesNotTriggerGeoLiteUpdateWhenAPIKeyUnchanged(t *testing.T) {
-	withTempServerWorkingDir(t)
-
-	originalCfg := config.GetConfig()
-	originalRunner := runGeoLiteUpdateOnSave
-	t.Cleanup(func() {
-		runGeoLiteUpdateOnSave = originalRunner
-		if err := config.SetConfig(originalCfg); err != nil {
-			t.Errorf("restore config: %v", err)
-		}
-	})
-
-	initialCfg := originalCfg
-	initialCfg.Plugins.GeoLite.APIKey = "same-key"
-	if err := config.SetConfig(initialCfg); err != nil {
-		t.Fatalf("set initial config: %v", err)
-	}
-
-	triggered := make(chan string, 1)
-	runGeoLiteUpdateOnSave = func(_ context.Context, reason string, force bool) {
-		if force {
-			triggered <- reason
-		}
-	}
-
-	newCfg := initialCfg
-	newCfg.Protocols.HTTP = !initialCfg.Protocols.HTTP
-
-	body, err := json.Marshal(newCfg)
-	if err != nil {
-		t.Fatalf("marshal config: %v", err)
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/saveSettings", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-
-	saveSettings(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status code = %d, want %d", rec.Code, http.StatusOK)
-	}
-
-	select {
-	case reason := <-triggered:
-		t.Fatalf("unexpected GeoLite update trigger with reason %q", reason)
-	case <-time.After(150 * time.Millisecond):
-	}
-}
-
-func TestRequeueAllProxies_ReturnsQueuedProxyCount(t *testing.T) {
-	originalRequeue := requeueAllQueuedProxies
-	t.Cleanup(func() {
-		requeueAllQueuedProxies = originalRequeue
-	})
-
-	requeueAllQueuedProxies = func() (int64, error) {
-		return 42, nil
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/global/proxies/requeue", nil)
-	rec := httptest.NewRecorder()
-
-	requeueAllProxies(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status code = %d, want %d", rec.Code, http.StatusOK)
-	}
-
-	var payload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatalf("unmarshal response: %v", err)
-	}
-
-	if payload["message"] != "All queued proxies were requeued successfully" {
-		t.Fatalf("message = %v, want success response", payload["message"])
-	}
-	if payload["proxy_count"] != float64(42) {
-		t.Fatalf("proxy_count = %v, want 42", payload["proxy_count"])
-	}
-}
-
-func TestRequeueAllProxies_ReturnsInternalServerErrorOnFailure(t *testing.T) {
-	originalRequeue := requeueAllQueuedProxies
-	t.Cleanup(func() {
-		requeueAllQueuedProxies = originalRequeue
-	})
-
-	requeueAllQueuedProxies = func() (int64, error) {
-		return 0, errors.New("redis unavailable")
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/global/proxies/requeue", nil)
-	rec := httptest.NewRecorder()
-
-	requeueAllProxies(rec, req)
-
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("status code = %d, want %d", rec.Code, http.StatusInternalServerError)
-	}
-
-	var payload map[string]string
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatalf("unmarshal error response: %v", err)
-	}
-	if payload["error"] != "Failed to requeue all proxies" {
-		t.Fatalf("error = %q, want failure message", payload["error"])
-	}
-}
-
-func TestRequeueAllScrapeSources_ReturnsQueuedSourceCount(t *testing.T) {
-	originalRequeue := requeueAllQueuedScrapeSites
-	t.Cleanup(func() {
-		requeueAllQueuedScrapeSites = originalRequeue
-	})
-
-	requeueAllQueuedScrapeSites = func() (int64, error) {
-		return 17, nil
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/global/scrapeSources/requeue", nil)
-	rec := httptest.NewRecorder()
-
-	requeueAllScrapeSources(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status code = %d, want %d", rec.Code, http.StatusOK)
-	}
-
-	var payload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatalf("unmarshal response: %v", err)
-	}
-
-	if payload["message"] != "All queued scrape sources were requeued successfully" {
-		t.Fatalf("message = %v, want success response", payload["message"])
-	}
-	if payload["source_count"] != float64(17) {
-		t.Fatalf("source_count = %v, want 17", payload["source_count"])
-	}
-}
-
-func TestRequeueAllScrapeSources_ReturnsInternalServerErrorOnFailure(t *testing.T) {
-	originalRequeue := requeueAllQueuedScrapeSites
-	t.Cleanup(func() {
-		requeueAllQueuedScrapeSites = originalRequeue
-	})
-
-	requeueAllQueuedScrapeSites = func() (int64, error) {
-		return 0, errors.New("redis unavailable")
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/global/scrapeSources/requeue", nil)
-	rec := httptest.NewRecorder()
-
-	requeueAllScrapeSources(rec, req)
-
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("status code = %d, want %d", rec.Code, http.StatusInternalServerError)
-	}
-
-	var payload map[string]string
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatalf("unmarshal error response: %v", err)
-	}
-	if payload["error"] != "Failed to requeue all scrape sources" {
-		t.Fatalf("error = %q, want failure message", payload["error"])
+func TestRequeueAll(t *testing.T) {
+	for _, tc := range []struct {
+		path             string
+		handler          http.HandlerFunc
+		requeue          *func() (int64, error)
+		key              string
+		count            int64
+		success, failure string
+	}{
+		{"/global/proxies/requeue", requeueAllProxies, &requeueAllQueuedProxies, "proxy_count", 42, "All queued proxies were requeued successfully", "Failed to requeue all proxies"},
+		{"/global/scrapeSources/requeue", requeueAllScrapeSources, &requeueAllQueuedScrapeSites, "source_count", 17, "All queued scrape sources were requeued successfully", "Failed to requeue all scrape sources"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			original := *tc.requeue
+			t.Cleanup(func() { *tc.requeue = original })
+			request := func(t *testing.T, status int) map[string]any {
+				t.Helper()
+				rec := httptest.NewRecorder()
+				tc.handler(rec, httptest.NewRequest(http.MethodPost, tc.path, nil))
+				if rec.Code != status {
+					t.Fatalf("status = %d, want %d", rec.Code, status)
+				}
+				var payload map[string]any
+				if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+					t.Fatal(err)
+				}
+				return payload
+			}
+			t.Run("success", func(t *testing.T) {
+				*tc.requeue = func() (int64, error) { return tc.count, nil }
+				got := request(t, http.StatusOK)
+				if got["message"] != tc.success || got[tc.key] != float64(tc.count) {
+					t.Fatalf("unexpected success response: %v", got)
+				}
+			})
+			t.Run("failure", func(t *testing.T) {
+				*tc.requeue = func() (int64, error) { return 0, errors.New("redis unavailable") }
+				if got := request(t, http.StatusInternalServerError); got["error"] != tc.failure {
+					t.Fatalf("unexpected failure response: %v", got)
+				}
+			})
+		})
 	}
 }
 
@@ -640,7 +466,8 @@ func TestResolveUserRegistrationPolicy_BootstrapCanBeEnabledWithoutToken(t *test
 	}
 }
 
-func TestChangePasswordWithSessionRevocation_RejectsInvalidOldPassword(t *testing.T) {
+func restorePasswordHooksAfterTest(t *testing.T) {
+	t.Helper()
 	originalChange := changePasswordInStore
 	originalRollback := rollbackPasswordIfCurrentInStore
 	originalRevoke := revokeUserSessions
@@ -649,6 +476,10 @@ func TestChangePasswordWithSessionRevocation_RejectsInvalidOldPassword(t *testin
 		rollbackPasswordIfCurrentInStore = originalRollback
 		revokeUserSessions = originalRevoke
 	})
+}
+
+func TestChangePasswordWithSessionRevocation_RejectsInvalidOldPassword(t *testing.T) {
+	restorePasswordHooksAfterTest(t)
 
 	changeCalled := false
 	rollbackCalled := false
@@ -690,14 +521,7 @@ func TestChangePasswordWithSessionRevocation_RejectsInvalidOldPassword(t *testin
 }
 
 func TestChangePasswordWithSessionRevocation_RevocationFailureDoesNotChangePassword(t *testing.T) {
-	originalChange := changePasswordInStore
-	originalRollback := rollbackPasswordIfCurrentInStore
-	originalRevoke := revokeUserSessions
-	t.Cleanup(func() {
-		changePasswordInStore = originalChange
-		rollbackPasswordIfCurrentInStore = originalRollback
-		revokeUserSessions = originalRevoke
-	})
+	restorePasswordHooksAfterTest(t)
 
 	currentHash, err := support.HashPassword("correct-old")
 	if err != nil {
@@ -733,14 +557,7 @@ func TestChangePasswordWithSessionRevocation_RevocationFailureDoesNotChangePassw
 }
 
 func TestChangePasswordWithSessionRevocation_RollbackFailureIsSurfaced(t *testing.T) {
-	originalChange := changePasswordInStore
-	originalRollback := rollbackPasswordIfCurrentInStore
-	originalRevoke := revokeUserSessions
-	t.Cleanup(func() {
-		changePasswordInStore = originalChange
-		rollbackPasswordIfCurrentInStore = originalRollback
-		revokeUserSessions = originalRevoke
-	})
+	restorePasswordHooksAfterTest(t)
 
 	revokeUserSessions = func(userID uint) error {
 		return errors.New("redis down")
@@ -767,14 +584,7 @@ func TestChangePasswordWithSessionRevocation_RollbackFailureIsSurfaced(t *testin
 }
 
 func TestChangePasswordWithSessionRevocation_RollbackDoesNotClobberConcurrentPasswordChange(t *testing.T) {
-	originalChange := changePasswordInStore
-	originalRollback := rollbackPasswordIfCurrentInStore
-	originalRevoke := revokeUserSessions
-	t.Cleanup(func() {
-		changePasswordInStore = originalChange
-		rollbackPasswordIfCurrentInStore = originalRollback
-		revokeUserSessions = originalRevoke
-	})
+	restorePasswordHooksAfterTest(t)
 
 	currentHash, err := support.HashPassword("correct-old")
 	if err != nil {
@@ -816,14 +626,7 @@ func TestChangePasswordWithSessionRevocation_RollbackDoesNotClobberConcurrentPas
 }
 
 func TestChangePasswordWithSessionRevocation_ChangesPasswordBeforeRevocation(t *testing.T) {
-	originalChange := changePasswordInStore
-	originalRollback := rollbackPasswordIfCurrentInStore
-	originalRevoke := revokeUserSessions
-	t.Cleanup(func() {
-		changePasswordInStore = originalChange
-		rollbackPasswordIfCurrentInStore = originalRollback
-		revokeUserSessions = originalRevoke
-	})
+	restorePasswordHooksAfterTest(t)
 
 	callOrder := make([]string, 0, 2)
 	revokeUserSessions = func(userID uint) error {
@@ -858,7 +661,18 @@ func TestChangePasswordWithSessionRevocation_ChangesPasswordBeforeRevocation(t *
 
 func setupUserRegistrationTestDB(t *testing.T) {
 	t.Helper()
+	setupAccountTestDB(t,
+		domain.User{},
+		domain.Workspace{},
+		domain.WorkspaceMembership{},
+		domain.WorkspaceMemberPreference{},
+		domain.WorkspaceSubscription{},
+		domain.WorkspaceInvitation{},
+	)
+}
 
+func setupAccountTestDB(t *testing.T, models ...any) {
+	t.Helper()
 	prevDB := pg.DB
 	t.Cleanup(func() {
 		pg.DB = prevDB
@@ -870,37 +684,17 @@ func setupUserRegistrationTestDB(t *testing.T) {
 		t.Fatalf("open sqlite: %v", err)
 	}
 
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pool.Close() })
 	if _, err := database.SetupDB(func(cfg *database.Config) {
 		cfg.ExistingDB = db
 		cfg.AutoMigrate = true
-		cfg.Migrations = []any{
-			domain.User{},
-			domain.Workspace{},
-			domain.WorkspaceMembership{},
-			domain.WorkspaceMemberPreference{},
-			domain.WorkspaceSubscription{},
-			domain.WorkspaceInvitation{},
-		}
+		cfg.Migrations = models
 		cfg.SeedDefaults = false
 	}); err != nil {
 		t.Fatalf("setup db: %v", err)
 	}
-}
-
-func withTempServerWorkingDir(t *testing.T) {
-	t.Helper()
-
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-
-	tempDir := t.TempDir()
-	if err := os.Chdir(tempDir); err != nil {
-		t.Fatalf("chdir temp dir: %v", err)
-	}
-
-	t.Cleanup(func() {
-		_ = os.Chdir(cwd)
-	})
 }

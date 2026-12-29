@@ -4,13 +4,14 @@ import (
 	"strings"
 	"testing"
 
+	testdb "maglane/internal/testkit/db"
+
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 func TestDashboardFastestMetadataIsBoundedPostgres(t *testing.T) {
 	db := setupProxyIngestionPostgresTest(t)
-	workspaces := seedCurrentLatestReadTest(t, db)
+	workspaces := testdb.SeedLatestEvidence(t, db)
 	for _, query := range []string{
 		`INSERT INTO proxies (id,host,port,country,estimated_type) SELECT n,'198.51.100.1',8080,'DE','residential' FROM generate_series(15,10014) n`,
 		`INSERT INTO proxy_reputations (proxy_id,kind,score,label) SELECT n,'overall',50,'neutral' FROM generate_series(15,10014) n`,
@@ -20,24 +21,24 @@ func TestDashboardFastestMetadataIsBoundedPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	queryLog := &proxyPageReadLogger{Interface: logger.Default}
+	queryLog := &testdb.QueryRecorder{Interface: db.Logger}
 	const limit = 3
 	rows, err := queryFastestAliveProxies(db.Session(&gorm.Session{Logger: queryLog}), workspaces[0].ID, limit)
 	if err != nil || len(rows) != limit {
 		t.Fatalf("fastest candidates=%+v error=%v", rows, err)
 	}
 	var generated string
-	for _, query := range queryLog.queries {
+	for _, query := range queryLog.Queries {
 		if strings.HasPrefix(query, "WITH candidates AS MATERIALIZED") {
 			generated = query
 		}
 	}
 	if generated == "" {
-		t.Fatal("production fastest SQL did not materialize the bounded candidates", queryLog.queries)
+		t.Fatal("production fastest SQL did not materialize the bounded candidates", queryLog.Queries)
 	}
-	plan := explainProxyRead(t, db, "dashboard-fastest-production-plan.json", generated)
+	plan := testdb.ExplainProxyRead(t, db, "dashboard-fastest-production-plan.json", generated)
 	metadataLookups := make(map[string]float64)
-	visitProxyReadPlan(plan, func(node map[string]any) {
+	testdb.VisitPlan(plan, func(node map[string]any) {
 		relation, _ := node["Relation Name"].(string)
 		if relation == "proxies" || relation == "proxy_reputations" {
 			if node["Node Type"] == "Seq Scan" {

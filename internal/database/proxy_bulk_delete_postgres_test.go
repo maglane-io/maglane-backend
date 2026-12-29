@@ -10,14 +10,15 @@ import (
 	"testing"
 	"time"
 
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 	"maglane/internal/api/dto"
 	"maglane/internal/domain"
 	"maglane/internal/platform/pg"
 	"maglane/internal/platform/schema"
 	"maglane/internal/readmodel"
 	testdb "maglane/internal/testkit/db"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 type bulkDeleteQueryLog struct {
@@ -58,9 +59,9 @@ func seedBulkDeletePostgres(t *testing.T, routes int) (*gorm.DB, domain.Workspac
 		timeout := uint16(2000)
 		a.CheckerConfig.Rules[i] = dto.TagCheckerRule{TagID: tag.ID, Mode: "replace", Protocols: []string{"http"}, Timeout: &timeout}
 	}
-	bulkDefaultID := ensureTestConfigID(t, db, a.ID, "bulk-default")
-	bulkOverrideID := ensureTestConfigID(t, db, a.ID, "bulk-override")
-	otherDefaultID := ensureTestConfigID(t, db, b.ID, "other-default")
+	bulkDefaultID := testdb.EnsureConfigID(t, db, a.ID, "bulk-default")
+	bulkOverrideID := testdb.EnsureConfigID(t, db, a.ID, "bulk-override")
+	otherDefaultID := testdb.EnsureConfigID(t, db, b.ID, "other-default")
 	if err := db.Model(&a).Updates(map[string]any{"checker_config": a.CheckerConfig, "checker_generation": 1, "checker_http_key": "bulk-default", "checker_http_config_id": bulkDefaultID}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -188,10 +189,12 @@ FROM generate_series(1, ?) n`, routes).Error; err != nil {
 		// Dead proxies are odd IDs (proxy_id % 2 = 1); poor reputation is proxy_id % 4 = 1.
 		wantDeleted := int64(routes / 4)
 		deleted, orphans, err := DeleteProxiesWithSettings(a.ID, dto.DeleteSettings{
-			Scope:            "all",
-			Filter:           false,
-			ProxyStatus:      "dead",
-			ReputationLabels: []string{"poor"},
+			Scope: "all",
+			ProxySelection: dto.ProxySelection{
+				Filter:           false,
+				ProxyStatus:      "dead",
+				ReputationLabels: []string{"poor"},
+			},
 		})
 		if err != nil || deleted != wantDeleted {
 			t.Fatalf("deleted=%d want=%d error=%v", deleted, wantDeleted, err)
@@ -237,9 +240,11 @@ FROM generate_series(1, ?) n`, routes).Error; err != nil {
 			wantDeleted := int64(routes / 2)
 			started := time.Now()
 			deleted, orphans, err := DeleteProxiesWithSettings(a.ID, dto.DeleteSettings{
-				Scope:       "all",
-				Filter:      filterMode,
-				ProxyStatus: "dead",
+				Scope: "all",
+				ProxySelection: dto.ProxySelection{
+					Filter:      filterMode,
+					ProxyStatus: "dead",
+				},
 			})
 			t.Logf("partial filter=%t total=%d deleted=%d remaining=%d elapsed=%s", filterMode, routes, deleted, int64(routes)-deleted, time.Since(started))
 			if err != nil || deleted != wantDeleted || int64(len(orphans)) != wantDeleted-1 {
@@ -318,7 +323,7 @@ func TestBulkProxyDeletionParallelConcurrentRevisionReconcilePostgres(t *testing
 	// LoadCheckerWorkspace projects sharedRev and clears checker_dirty.
 	committed := []uint64{1, 2, 3, 5}
 	if err := db.Exec(`INSERT INTO checker_proxy_changes (workspace_id, proxy_id, revision, deleted)
-SELECT ?, id, ?, TRUE FROM unnest(CAST(? AS bigint[])) id`, a.ID, sharedRev, pg.Uint64ArrayLiteral(committed)).Error; err != nil {
+SELECT ?, id, ?, TRUE FROM unnest(CAST(? AS bigint[])) id`, a.ID, sharedRev, pg.UintArrayLiteral(committed)).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Model(&domain.Workspace{}).Where("id=?", a.ID).UpdateColumns(map[string]any{
@@ -366,7 +371,7 @@ func TestBulkProxyDeletionParallelUntaggedRestoresDirtyFlagPostgres(t *testing.T
 	// excluding proxy_id=4 from the deleted slice so reserveBulkDeleteCheckerRevision
 	// reserves a revision, parallel chunks find zero affected routes, and
 	// reconcileBulkDeleteCheckerRevision cleanly restores checker_dirty=false.
-	bulkOverrideID := ensureTestConfigID(t, db, a.ID, "bulk-override")
+	bulkOverrideID := testdb.EnsureConfigID(t, db, a.ID, "bulk-override")
 	if err := db.Exec(`INSERT INTO proxy_checker_plans (workspace_id,proxy_id,protocol_id,config_id,transport) VALUES (?,4,1,?,'tcp')`, a.ID, bulkOverrideID).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -397,8 +402,10 @@ func TestBulkProxyDeletionSelectedUnsortedDuplicatesPostgres(t *testing.T) {
 		selected = append(selected, uint(id), uint(id))
 	}
 	deleted, orphans, err := DeleteProxiesWithSettings(a.ID, dto.DeleteSettings{
-		Scope:   "selected",
-		Proxies: selected,
+		Scope: "selected",
+		ProxySelection: dto.ProxySelection{
+			Proxies: selected,
+		},
 	})
 	want := int64(routes - 1)
 	if err != nil || deleted != want || int64(len(orphans)) != want {

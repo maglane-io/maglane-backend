@@ -6,9 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"gorm.io/gorm"
 	"maglane/internal/api/dto"
 	"maglane/internal/domain"
+
+	"gorm.io/gorm"
 )
 
 func createAlertRouteRule(t *testing.T, workspaceID uint) domain.AlertRule {
@@ -78,6 +79,9 @@ func TestAlertsBatchRulesAcrossWorkspaces(t *testing.T) {
 	rules := []domain.AlertRule{{ID: 1, WorkspaceID: 1}, {ID: 2, WorkspaceID: 1}, {ID: 3, WorkspaceID: 1}, {ID: 4, WorkspaceID: 2}, {ID: 5, WorkspaceID: 2}, {ID: 6, WorkspaceID: 3}}
 	batches := fairAlertWorkspaceBatches(rules)
 	want := [][]uint64{{1, 2, 3}, {4, 5}, {6}}
+	if len(batches) != len(want) {
+		t.Fatalf("got %d workspace batches, want %d", len(batches), len(want))
+	}
 	for i, batch := range batches {
 		if batch.workspaceID != uint(i+1) || len(batch.rules) != len(want[i]) {
 			t.Fatalf("wrong workspace batch: %#v", batch)

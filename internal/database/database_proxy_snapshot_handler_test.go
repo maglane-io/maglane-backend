@@ -6,8 +6,8 @@ import (
 
 	"maglane/internal/domain"
 	"maglane/internal/platform/pg"
+	testdb "maglane/internal/testkit/db"
 
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -30,10 +30,7 @@ func TestNormalizeProxySnapshotLimit(t *testing.T) {
 }
 
 func TestGetProxySnapshotCountSummaryUsesLatestAndSinceBaseline(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
+	db := testdb.OpenUnmigratedSQLite(t, "file:"+t.Name()+"?mode=memory&cache=shared", &gorm.Config{})
 	if err := db.AutoMigrate(&domain.Workspace{}, &domain.ProxySnapshot{}); err != nil {
 		t.Fatalf("migrate snapshot schema: %v", err)
 	}

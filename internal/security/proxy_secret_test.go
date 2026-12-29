@@ -81,7 +81,10 @@ func TestFingerprintProxyRouteIsDeterministicAndCaseSensitive(t *testing.T) {
 func TestRequireProxyEncryptionKeyConfigured_StrictModeRejectsPlaceholderByDefaultInProduction(t *testing.T) {
 	ResetProxyCipherForTests()
 	setProductionModeForProxyTests(t, true)
-	unsetEnvForProxyTests(t, envStrictSecretValidation)
+	t.Setenv(envStrictSecretValidation, "")
+	if err := os.Unsetenv(envStrictSecretValidation); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv(proxyEncryptionKeyEnv, "ChangeMeToAStrongKey")
 
 	if err := RequireProxyEncryptionKeyConfigured(); err == nil {
@@ -119,21 +122,4 @@ func setProductionModeForProxyTests(t *testing.T, production bool) {
 	t.Cleanup(func() {
 		config.SetProductionMode(prev)
 	})
-}
-
-func unsetEnvForProxyTests(t *testing.T, key string) {
-	t.Helper()
-
-	prev, had := os.LookupEnv(key)
-	if had {
-		t.Cleanup(func() {
-			_ = os.Setenv(key, prev)
-		})
-	} else {
-		t.Cleanup(func() {
-			_ = os.Unsetenv(key)
-		})
-	}
-
-	_ = os.Unsetenv(key)
 }

@@ -305,10 +305,6 @@ func (rssq *RedisScrapeSiteQueue) RemoveFromQueue(sites []domain.ScrapeSite) err
 	return flush()
 }
 
-func (rssq *RedisScrapeSiteQueue) GetNextScrapeSite() (ScrapeSiteJob, error) {
-	return rssq.GetNextScrapeSiteContext(rssq.baseContext())
-}
-
 func (rssq *RedisScrapeSiteQueue) GetNextScrapeSiteContext(ctx context.Context) (ScrapeSiteJob, error) {
 	if ctx == nil {
 		ctx = rssq.baseContext()
@@ -608,8 +604,4 @@ func requeueAllWindow(pace *checkpace.Snapshot) time.Duration {
 		return checkpace.FallbackInterval
 	}
 	return min(max(pace.FastestScrapeInterval, requeueAllMinimumWindow), checkpace.MaxRouteInterval)
-}
-
-func (rssq *RedisScrapeSiteQueue) Close() error {
-	return support.CloseRedisClient()
 }

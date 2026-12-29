@@ -18,13 +18,8 @@ import (
 	workspaces "maglane/internal/workspace"
 )
 
-func TestCreateWorkspaceInvitationSurvivesEmailQueueFailure(t *testing.T) {
-	setupUserRegistrationTestDB(t)
-	t.Setenv("JWT_SECRET", "workspace-invitation-test-secret")
-	t.Setenv("AUTH_REVOCATION_FAIL_OPEN", "true")
-	owner, workspace := createWorkspaceMiddlewareTestUser(t, "invitation-owner@example.test")
-	invitee, _ := createWorkspaceMiddlewareTestUser(t, "invitation-recipient@example.test")
-
+func stubInvitationEmail(t *testing.T) time.Time {
+	t.Helper()
 	previousReadEmail := readEmailConfigFn
 	previousReadInvitation := readWorkspaceInvitationConfigFn
 	previousBuildURL := buildWorkspaceInvitationsURLFn
@@ -48,6 +43,17 @@ func TestCreateWorkspaceInvitationSurvivesEmailQueueFailure(t *testing.T) {
 	buildWorkspaceInvitationsURLFn = func(support.WorkspaceInvitationConfig) (string, error) {
 		return "https://maglane.example.test/invitations", nil
 	}
+	return fixedNow
+}
+
+func TestCreateWorkspaceInvitationSurvivesEmailQueueFailure(t *testing.T) {
+	setupUserRegistrationTestDB(t)
+	t.Setenv("JWT_SECRET", "workspace-invitation-test-secret")
+	t.Setenv("AUTH_REVOCATION_FAIL_OPEN", "true")
+	owner, workspace := createWorkspaceMiddlewareTestUser(t, "invitation-owner@example.test")
+	invitee, _ := createWorkspaceMiddlewareTestUser(t, "invitation-recipient@example.test")
+
+	fixedNow := stubInvitationEmail(t)
 	queueCalls := 0
 	queueWorkspaceInvitationEmailFn = func(kind, toAddress, subject, body string) error {
 		queueCalls++
@@ -100,29 +106,7 @@ func TestUpdateWorkspaceInvitationQueuesChangedEmailWithoutRenewingExpiry(t *tes
 	owner, workspace := createWorkspaceMiddlewareTestUser(t, "update-invitation-owner@example.test")
 	invitee, _ := createWorkspaceMiddlewareTestUser(t, "update-invitation-recipient@example.test")
 
-	previousReadEmail := readEmailConfigFn
-	previousReadInvitation := readWorkspaceInvitationConfigFn
-	previousBuildURL := buildWorkspaceInvitationsURLFn
-	previousQueue := queueWorkspaceInvitationEmailFn
-	previousNow := nowFn
-	t.Cleanup(func() {
-		readEmailConfigFn = previousReadEmail
-		readWorkspaceInvitationConfigFn = previousReadInvitation
-		buildWorkspaceInvitationsURLFn = previousBuildURL
-		queueWorkspaceInvitationEmailFn = previousQueue
-		nowFn = previousNow
-	})
-	fixedNow := time.Now().UTC().Truncate(time.Second)
-	nowFn = func() time.Time { return fixedNow }
-	readEmailConfigFn = func() (support.EmailConfig, error) {
-		return support.EmailConfig{FromAddress: "maglane@example.test", SMTPHost: "smtp.example.test", SMTPPort: 587}, nil
-	}
-	readWorkspaceInvitationConfigFn = func() (support.WorkspaceInvitationConfig, error) {
-		return support.WorkspaceInvitationConfig{PublicAppURL: "https://maglane.example.test", TTL: 7 * 24 * time.Hour}, nil
-	}
-	buildWorkspaceInvitationsURLFn = func(support.WorkspaceInvitationConfig) (string, error) {
-		return "https://maglane.example.test/invitations", nil
-	}
+	stubInvitationEmail(t)
 	type queuedEmail struct {
 		kind    string
 		subject string

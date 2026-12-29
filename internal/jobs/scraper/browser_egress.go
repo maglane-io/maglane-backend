@@ -28,10 +28,6 @@ type browserEgressProxy struct {
 	tunnels      map[net.Conn]struct{}
 }
 
-func startBrowserEgressProxy(ctx context.Context, reject func(error)) (*browserEgressProxy, error) {
-	return startBrowserEgressProxyWithPolicy(ctx, reject, false)
-}
-
 func startBrowserEgressProxyWithPolicy(ctx context.Context, reject func(error), strictPublic bool) (*browserEgressProxy, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

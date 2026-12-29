@@ -440,7 +440,7 @@ WHERE statistic_id = ANY(CAST(? AS bigint[]))`
 	var retained map[uint64]struct{}
 	for start := 0; start < len(ids); start += reputationBatchSize {
 		end := min(start+reputationBatchSize, len(ids))
-		rows, err := db.Raw(query, pg.Uint64ArrayLiteral(ids[start:end])).Rows()
+		rows, err := db.Raw(query, pg.UintArrayLiteral(ids[start:end])).Rows()
 		if err != nil {
 			return nil, fmt.Errorf("load retained latest statistics for reputation: %w", err)
 		}
@@ -558,7 +558,7 @@ LEFT JOIN abuseipdb_checks ac ON ac.proxy_id = p.id
 LEFT JOIN proxy_reputation_windows w ON w.proxy_id = p.id
 ORDER BY p.id`
 
-	rows, err := db.Raw(query, pg.Uint64ArrayLiteral(proxyIDs)).Rows()
+	rows, err := db.Raw(query, pg.UintArrayLiteral(proxyIDs)).Rows()
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("load proxies for reputation: %w", err)
 	}
@@ -772,9 +772,9 @@ CROSS JOIN LATERAL (
 
 	rows, err := db.Raw(
 		query,
-		pg.Uint64ArrayLiteral(ids),
+		pg.UintArrayLiteral(ids),
 		postgresTimestamptzArrayLiteral(sinceAts),
-		pg.Uint64ArrayLiteral(sinceIDs),
+		pg.UintArrayLiteral(sinceIDs),
 		batchMinSinceAt.UTC(),
 		reputationSampleLimit,
 	).Rows()
@@ -821,7 +821,7 @@ SELECT
 FROM ranked
 WHERE rn <= ?`
 
-	rows, err := db.Raw(query, pg.Uint64ArrayLiteral(coldIDs), reputationSampleLimit).Rows()
+	rows, err := db.Raw(query, pg.UintArrayLiteral(coldIDs), reputationSampleLimit).Rows()
 	if err != nil {
 		return fmt.Errorf("bootstrap proxy statistics for reputation: %w", err)
 	}

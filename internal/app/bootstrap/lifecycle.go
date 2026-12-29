@@ -23,11 +23,7 @@ func newRoutineGroup(parent context.Context) *routineGroup {
 }
 
 func (g *routineGroup) start(run func(context.Context)) {
-	g.wg.Add(1)
-	go func() {
-		defer g.wg.Done()
-		run(g.ctx)
-	}()
+	g.wg.Go(func() { run(g.ctx) })
 }
 
 func (g *routineGroup) stop(ctx context.Context) error {

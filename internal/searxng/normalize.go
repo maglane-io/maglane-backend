@@ -110,6 +110,15 @@ func parseCanonicalHTTPURL(raw string) (*url.URL, string, bool) {
 }
 
 func rewriteKnownHostURL(parsed *url.URL, host string) (*url.URL, bool) {
+	rawURL := func(host, path string) *url.URL {
+		clone := *parsed
+		clone.Scheme = "https"
+		clone.Host = host
+		clone.Path = path
+		clone.RawPath = ""
+		clone.RawQuery = ""
+		return &clone
+	}
 	switch host {
 	case "github.com", "www.github.com":
 		// https://github.com/{owner}/{repo}/blob/{ref}/{file...} -> https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{file...}
@@ -117,13 +126,7 @@ func rewriteKnownHostURL(parsed *url.URL, host string) (*url.URL, bool) {
 		segments := splitNonEmptyPath(parsed.Path)
 		if len(segments) >= 5 && (segments[2] == "blob" || segments[2] == "raw") && !isReservedGitHubRoot(segments[0]) {
 			rawPath := "/" + segments[0] + "/" + segments[1] + "/" + strings.Join(segments[3:], "/")
-			clone := *parsed
-			clone.Scheme = "https"
-			clone.Host = "raw.githubusercontent.com"
-			clone.Path = rawPath
-			clone.RawPath = ""
-			clone.RawQuery = ""
-			return &clone, true
+			return rawURL("raw.githubusercontent.com", rawPath), true
 		}
 	case "gist.github.com", "www.gist.github.com":
 		// https://gist.github.com/{user}/{gistID}[/{rev}] -> https://gist.githubusercontent.com/{user}/{gistID}/raw
@@ -132,13 +135,7 @@ func rewriteKnownHostURL(parsed *url.URL, host string) (*url.URL, bool) {
 		if len(segments) >= 2 && !isReservedGitHubRoot(segments[0]) && isGistID(segments[1]) {
 			rawPath, ok := canonicalGistRawPath(segments)
 			if ok {
-				clone := *parsed
-				clone.Scheme = "https"
-				clone.Host = "gist.githubusercontent.com"
-				clone.Path = rawPath
-				clone.RawPath = ""
-				clone.RawQuery = ""
-				return &clone, true
+				return rawURL("gist.githubusercontent.com", rawPath), true
 			}
 		}
 	case "gist.githubusercontent.com":
@@ -149,35 +146,17 @@ func rewriteKnownHostURL(parsed *url.URL, host string) (*url.URL, bool) {
 			if len(segments) >= 5 {
 				rawPath += "/" + strings.Join(segments[4:], "/")
 			}
-			clone := *parsed
-			clone.Scheme = "https"
-			clone.Host = "gist.githubusercontent.com"
-			clone.Path = rawPath
-			clone.RawPath = ""
-			clone.RawQuery = ""
-			return &clone, true
+			return rawURL("gist.githubusercontent.com", rawPath), true
 		}
 	case "gitlab.com", "www.gitlab.com":
 		// https://gitlab.com/{group...}/{project}/-/blob/{ref}/{file...} -> /-/raw/{ref}/{file...}
 		if idx := strings.Index(parsed.Path, "/-/blob/"); idx > 0 {
-			clone := *parsed
-			clone.Scheme = "https"
-			clone.Host = "gitlab.com"
-			clone.Path = parsed.Path[:idx] + "/-/raw/" + parsed.Path[idx+len("/-/blob/"):]
-			clone.RawPath = ""
-			clone.RawQuery = ""
-			return &clone, true
+			return rawURL("gitlab.com", parsed.Path[:idx]+"/-/raw/"+parsed.Path[idx+len("/-/blob/"):]), true
 		}
 	case "pastebin.com", "www.pastebin.com":
 		segments := splitNonEmptyPath(parsed.Path)
 		if len(segments) == 1 && isPastebinPasteID(segments[0]) {
-			clone := *parsed
-			clone.Scheme = "https"
-			clone.Host = "pastebin.com"
-			clone.Path = "/raw/" + segments[0]
-			clone.RawPath = ""
-			clone.RawQuery = ""
-			return &clone, true
+			return rawURL("pastebin.com", "/raw/"+segments[0]), true
 		}
 	}
 	return nil, false

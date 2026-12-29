@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -455,15 +456,8 @@ func applyConfigUpdateLocked(newConfig Config, opts configUpdateOptions) error {
 func normalizeThreadSettings(cfg *Config) {
 	normalizeIPGeolocation(&cfg.Plugins.IPGeolocation)
 	normalizeSearXNG(&cfg.Plugins.SearXNG)
-	checkerThreads := cfg.Checker.Threads
-	checkerMaxThreads := cfg.Checker.MaxThreads
-	cfg.Checker.Threads = clampThreadCount(checkerThreads)
-	cfg.Checker.MaxThreads = normalizeMaxThreads(checkerMaxThreads, checkerThreads, defaultThreadFallback, maxThreadSettingLimit)
-
-	scraperThreads := cfg.Scraper.Threads
-	scraperMaxThreads := cfg.Scraper.MaxThreads
-	cfg.Scraper.Threads = clampThreadCount(scraperThreads)
-	cfg.Scraper.MaxThreads = normalizeMaxThreads(scraperMaxThreads, scraperThreads, defaultThreadFallback, maxThreadSettingLimit)
+	cfg.Checker.Threads, cfg.Checker.MaxThreads = normalizeThreads(cfg.Checker.Threads, cfg.Checker.MaxThreads)
+	cfg.Scraper.Threads, cfg.Scraper.MaxThreads = normalizeThreads(cfg.Scraper.Threads, cfg.Scraper.MaxThreads)
 
 	if cfg.Plugins.AbuseIPDB.MaxAgeInDays == 0 {
 		cfg.Plugins.AbuseIPDB.MaxAgeInDays = 30
@@ -484,32 +478,9 @@ func normalizeAllowances(cfg *Config) {
 	}
 }
 
-func normalizeMaxThreads(maxThreads uint32, threads uint32, fallback uint32, cap uint32) uint32 {
-	if maxThreads > 0 {
-		return clampThreadCountWithCap(maxThreads, cap)
-	}
-	if threads > 0 {
-		return clampThreadCountWithCap(threads, cap)
-	}
-	return clampThreadCountWithCap(fallback, cap)
-}
-
-func clampThreadCount(threads uint32) uint32 {
-	return clampThreadCountWithBounds(threads, minThreadSettingLimit, maxThreadSettingLimit)
-}
-
-func clampThreadCountWithCap(value uint32, cap uint32) uint32 {
-	return clampThreadCountWithBounds(value, minThreadSettingLimit, cap)
-}
-
-func clampThreadCountWithBounds(value uint32, min uint32, max uint32) uint32 {
-	if value < min {
-		return min
-	}
-	if value > max {
-		return max
-	}
-	return value
+func normalizeThreads(threads, maximum uint32) (uint32, uint32) {
+	clamp := func(n uint32) uint32 { return min(maxThreadSettingLimit, max(minThreadSettingLimit, n)) }
+	return clamp(threads), clamp(cmp.Or(maximum, threads, defaultThreadFallback))
 }
 
 func applyLegacyDefaults(raw []byte, cfg *Config) {

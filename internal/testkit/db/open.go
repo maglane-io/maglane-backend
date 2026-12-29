@@ -41,7 +41,21 @@ func OpenSQLite(t testing.TB) *gorm.DB {
 	t.Helper()
 	UseProxyEncryptionKey(t)
 	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared&_fk=1", url.QueryEscape(t.Name()))
-	db, err := gorm.Open(sqlite.Open(dsn), quiet())
+	db := OpenUnmigratedSQLite(t, dsn, quiet())
+	if err := db.Exec("PRAGMA busy_timeout = 5000").Error; err != nil {
+		t.Fatalf("testdb: set busy timeout: %v", err)
+	}
+	if err := schema.MigrateModels(db); err != nil {
+		t.Fatalf("testdb: migrate sqlite: %v", err)
+	}
+	return db
+}
+
+// OpenUnmigratedSQLite opens a test database for fixtures that need a partial
+// or legacy schema. The caller chooses the schema and the test owns the pool.
+func OpenUnmigratedSQLite(t testing.TB, dsn string, cfg *gorm.Config) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(dsn), cfg)
 	if err != nil {
 		t.Fatalf("testdb: open sqlite: %v", err)
 	}
@@ -51,12 +65,6 @@ func OpenSQLite(t testing.TB) *gorm.DB {
 	}
 	// The shared in-memory database lives until its last connection closes.
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	if err := db.Exec("PRAGMA busy_timeout = 5000").Error; err != nil {
-		t.Fatalf("testdb: set busy timeout: %v", err)
-	}
-	if err := schema.MigrateModels(db); err != nil {
-		t.Fatalf("testdb: migrate sqlite: %v", err)
-	}
 	return db
 }
 

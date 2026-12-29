@@ -146,35 +146,19 @@ func clearLoginFailures(r *http.Request, email string) {
 }
 
 func forgotPasswordEmailBlocked(email string) (bool, time.Duration) {
-	limits := getAuthRateLimits()
-	if limits == nil || limits.forgotPerEmail == nil {
-		return false, 0
-	}
-	return limits.forgotPerEmail.currentIdentifier(email)
+	return getAuthRateLimits().forgotPerEmail.currentIdentifier(email)
 }
 
 func recordForgotPasswordAttempt(email string) {
-	limits := getAuthRateLimits()
-	if limits == nil || limits.forgotPerEmail == nil {
-		return
-	}
-	limits.forgotPerEmail.incrementIdentifier(email)
+	getAuthRateLimits().forgotPerEmail.incrementIdentifier(email)
 }
 
 func resetPasswordEmailBlocked(email string) (bool, time.Duration) {
-	limits := getAuthRateLimits()
-	if limits == nil || limits.resetPerEmail == nil {
-		return false, 0
-	}
-	return limits.resetPerEmail.currentIdentifier(email)
+	return getAuthRateLimits().resetPerEmail.currentIdentifier(email)
 }
 
 func recordResetPasswordAttempt(email string) {
-	limits := getAuthRateLimits()
-	if limits == nil || limits.resetPerEmail == nil {
-		return
-	}
-	limits.resetPerEmail.incrementIdentifier(email)
+	getAuthRateLimits().resetPerEmail.incrementIdentifier(email)
 }
 
 func getAuthRateLimits() *authRateLimits {
@@ -417,7 +401,7 @@ func (l *fixedWindowLimiter) incrementLocal(key string) (int64, time.Duration) {
 
 	entry, exists := l.counters[key]
 	if !exists {
-		l.enforceLocalCapacityLocked(now)
+		l.enforceLocalCapacityLocked()
 		entry = localCounter{count: 1, expiresAt: now.Add(l.window)}
 		l.counters[key] = entry
 		heap.Push(&l.expiries, localCounterExpiry{key: key, expiresAt: entry.expiresAt})
@@ -464,12 +448,11 @@ func (l *fixedWindowLimiter) purgeExpiredLocalLocked(now time.Time) {
 	}
 }
 
-func (l *fixedWindowLimiter) enforceLocalCapacityLocked(now time.Time) {
+func (l *fixedWindowLimiter) enforceLocalCapacityLocked() {
 	if l.maxLocalEntries <= 0 {
 		return
 	}
 
-	l.purgeExpiredLocalLocked(now)
 	for len(l.counters) >= l.maxLocalEntries {
 		if l.evictOneLocalLocked() {
 			continue

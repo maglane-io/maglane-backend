@@ -13,86 +13,60 @@ import (
 )
 
 func TestShutdownWaitsForLastProducerBeforeFinalConsumerFlush(t *testing.T) {
-	parent, signal := context.WithCancel(context.Background())
+	testShutdownHandoff(t, func(r *Runtime) (*routineGroup, *routineGroup) { return r.producers, r.consumers })
+}
+
+func TestShutdownDrainsReadModelsAfterLastConsumerWrite(t *testing.T) {
+	testShutdownHandoff(t, func(r *Runtime) (*routineGroup, *routineGroup) { return r.consumers, r.readModels })
+}
+
+func testShutdownHandoff(t *testing.T, stages func(*Runtime) (*routineGroup, *routineGroup)) {
+	t.Helper()
+	parent, signal := context.WithCancel(t.Context())
+	defer signal()
 	running := newRuntime(parent)
-	producerStopped := make(chan struct{})
-	releaseProducer := make(chan struct{})
-	lastSample := make(chan int, 1)
+	writer, reader := stages(running)
+	draining := make(chan struct{})
+	release := make(chan struct{})
+	lastWrite := make(chan int, 1)
 	flushed := make(chan int, 1)
-	running.producers.start(func(ctx context.Context) {
+	writer.start(func(ctx context.Context) {
 		<-ctx.Done()
-		close(producerStopped)
-		<-releaseProducer
-		lastSample <- 123
+		close(draining)
+		<-release
+		lastWrite <- 123
 	})
-	running.consumers.start(func(ctx context.Context) {
+	reader.start(func(ctx context.Context) {
 		<-ctx.Done()
 		select {
-		case sample := <-lastSample:
-			flushed <- sample
+		case value := <-lastWrite:
+			flushed <- value
 		default:
 			flushed <- 0
 		}
 	})
 	signal()
-	if running.consumers.ctx.Err() != nil {
-		t.Fatal("signal canceled consumers before producers stopped")
+	if reader.ctx.Err() != nil {
+		t.Error("parent signal canceled the reader before shutdown")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- running.Shutdown(ctx) }()
-	<-producerStopped
-	if running.consumers.ctx.Err() != nil {
-		t.Fatal("consumer stopped while producer still records traffic")
+	select {
+	case <-draining:
+		if reader.ctx.Err() != nil {
+			t.Error("reader stopped before the final write")
+		}
+	case <-ctx.Done():
+		t.Error("writer did not start draining")
 	}
-	close(releaseProducer)
+	close(release)
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
 	if got := <-flushed; got != 123 {
-		t.Fatalf("final flush lost producer sample: %d", got)
-	}
-}
-
-func TestShutdownDrainsReadModelsAfterLastConsumerWrite(t *testing.T) {
-	parent, signal := context.WithCancel(context.Background())
-	running := newRuntime(parent)
-	consumerDraining := make(chan struct{})
-	releaseConsumer := make(chan struct{})
-	dirty := make(chan int, 1)
-	refreshed := make(chan int, 1)
-	running.consumers.start(func(ctx context.Context) {
-		<-ctx.Done()
-		close(consumerDraining)
-		<-releaseConsumer
-		dirty <- 123
-	})
-	running.readModels.start(func(ctx context.Context) {
-		<-ctx.Done()
-		select {
-		case value := <-dirty:
-			refreshed <- value
-		default:
-			refreshed <- 0
-		}
-	})
-	signal()
-	if running.readModels.ctx.Err() != nil {
-		t.Fatal("signal stopped read models before the final consumer write")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- running.Shutdown(ctx) }()
-	<-consumerDraining
-	stoppedEarly := running.readModels.ctx.Err() != nil
-	close(releaseConsumer)
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if got := <-refreshed; stoppedEarly || got != 123 {
-		t.Fatalf("read models stopped before consumers: stopped_early=%v final_value=%d", stoppedEarly, got)
+		t.Fatalf("final flush lost the last write: %d", got)
 	}
 }
 

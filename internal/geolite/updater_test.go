@@ -68,7 +68,7 @@ func TestFailedGeoLiteDownloadLogsNoSecrets(t *testing.T) {
 		}, []string{"GeoLite2-ASN", "invalid control character"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			withTempRuntimeWorkingDir(t)
+			t.Chdir(t.TempDir())
 			original := config.GetConfig()
 			t.Cleanup(func() {
 				if err := config.SetConfig(original); err != nil {
@@ -112,7 +112,7 @@ func TestGeoLiteDownloadKeepsTheErrorCause(t *testing.T) {
 // MaxMind answers a download with a redirect to its storage host.
 func TestGeoLiteDownloadFollowsARedirectWithoutSendingTheKey(t *testing.T) {
 	t.Chdir(t.TempDir())
-	database := testDatabases("Newland")[GeoLiteCountryFileName]
+	database := testDatabases("Newland")[geoLiteCountryFilename]
 	var archive bytes.Buffer
 	compressed := gzip.NewWriter(&archive)
 	files := tar.NewWriter(compressed)
@@ -140,7 +140,7 @@ func TestGeoLiteDownloadFollowsARedirectWithoutSendingTheKey(t *testing.T) {
 	if err := downloadEdition(context.Background(), "license-secret", downloadTargets[1]); err != nil {
 		t.Fatalf("download: %v", err)
 	}
-	stored, err := os.ReadFile(GeoLiteFilePath(GeoLiteCountryFileName))
+	stored, err := os.ReadFile(GeoLiteFilePath(geoLiteCountryFilename))
 	if err != nil {
 		t.Fatal(err)
 	}
