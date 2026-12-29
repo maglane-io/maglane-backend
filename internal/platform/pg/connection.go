@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -25,6 +26,10 @@ var (
 )
 
 var currentDSN atomic.Value
+
+// quotedDSNValue matches one complete quoted string: a quote or backslash
+// inside it is escaped, so nothing can follow the closing quote.
+var quotedDSNValue = regexp.MustCompile(`(?s)^'(?:[^'\\]|\\.)*'$`)
 
 func SetDSN(dsn string) {
 	if dsn == "" {
@@ -53,15 +58,32 @@ func BuildDSN() string {
 
 	dsn := fmt.Sprintf(
 		"host=%s port=%s user=%s password=%s dbname=%s sslmode=%s",
-		dbHost,
-		dbPort,
-		dbUser,
-		dbPassword,
-		dbName,
+		dsnValue(dbHost),
+		dsnValue(dbPort),
+		dsnValue(dbUser),
+		dsnValue(dbPassword),
+		dsnValue(dbName),
 		dbSSLMode,
 	)
 
 	return dsn
+}
+
+// dsnValue writes one setting as a quoted keyword/value string. Unquoted, an
+// empty password would take the following dbname=... as its value, and a space
+// or backslash would end or change the value.
+//
+// Two forms that already worked unquoted keep their meaning: whitespace around
+// the value is ignored, and a value that is itself a complete quoted string is
+// passed on as written. The latter was the only way to configure an empty
+// password or one with a space, and still expresses a value whose own first and
+// last characters are quotes or spaces.
+func dsnValue(value string) string {
+	value = strings.TrimSpace(value)
+	if quotedDSNValue.MatchString(value) {
+		return value
+	}
+	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(value) + "'"
 }
 
 func resolveDBSSLMode() string {

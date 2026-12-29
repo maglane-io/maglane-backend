@@ -52,6 +52,25 @@ type WorkspaceProxyPair struct {
 	ProxyID     uint64
 }
 
+// hasTable reports whether a table exists in the current schema. GORM's
+// Migrator.HasTable drops the error of the same catalog query, so a failed
+// lookup would pass for a missing table and its refresh for finished work.
+func hasTable(db *gorm.DB, table string) (bool, error) {
+	query := `SELECT count(*) FROM information_schema.tables
+WHERE table_schema = CURRENT_SCHEMA() AND table_name = ? AND table_type = 'BASE TABLE'`
+	if !pg.IsPostgresDialect(db) {
+		query = `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?`
+	}
+	var count int64
+	if err := db.Raw(query, table).Scan(&count).Error; err != nil {
+		if ctxErr := db.Statement.Context.Err(); ctxErr != nil {
+			return false, ctxErr
+		}
+		return false, fmt.Errorf("read model: look up table %s: %w", table, err)
+	}
+	return count > 0, nil
+}
+
 func EnsureReadModelBackfill(db *gorm.DB) error {
 	if db == nil || !pg.IsPostgresDialect(db) {
 		return nil
@@ -61,7 +80,11 @@ func EnsureReadModelBackfill(db *gorm.DB) error {
 		return err
 	}
 
-	if db.Migrator().HasTable(&domain.WorkspaceProxyFilterIndex{}) {
+	hasIndex, err := hasTable(db, "user_proxy_filter_indexes")
+	if err != nil {
+		return err
+	}
+	if hasIndex {
 		var count int64
 		if err := db.Model(&domain.WorkspaceProxyFilterIndex{}).Count(&count).Error; err != nil {
 			return fmt.Errorf("read model: count proxy filter index: %w", err)
@@ -82,7 +105,11 @@ func EnsureReadModelBackfill(db *gorm.DB) error {
 		}
 	}
 
-	if db.Migrator().HasTable(&domain.WorkspaceScrapeSourceStat{}) {
+	hasSourceStats, err := hasTable(db, "user_scrape_source_stats")
+	if err != nil {
+		return err
+	}
+	if hasSourceStats {
 		var count int64
 		if err := db.Model(&domain.WorkspaceScrapeSourceStat{}).Count(&count).Error; err != nil {
 			return fmt.Errorf("read model: count scrape-source stats: %w", err)
@@ -99,8 +126,11 @@ func EnsureReadModelBackfill(db *gorm.DB) error {
 }
 
 func finalizeReadModelHostSchema(db *gorm.DB) error {
-	if db == nil || !pg.IsPostgresDialect(db) || !db.Migrator().HasTable(&domain.WorkspaceProxyFilterIndex{}) {
+	if db == nil || !pg.IsPostgresDialect(db) {
 		return nil
+	}
+	if exists, err := hasTable(db, "user_proxy_filter_indexes"); err != nil || !exists {
+		return err
 	}
 
 	var missing int64
@@ -590,8 +620,11 @@ func sortedWorkspaceIDs(byWorkspace map[uint][]uint64) []uint {
 }
 
 func RefreshWorkspaceProxyFilterIndexes(tx *gorm.DB, where string, args ...interface{}) error {
-	if tx == nil || !tx.Migrator().HasTable(&domain.WorkspaceProxyFilterIndex{}) {
+	if tx == nil {
 		return nil
+	}
+	if exists, err := hasTable(tx, "user_proxy_filter_indexes"); err != nil || !exists {
+		return err
 	}
 
 	return refreshWorkspaceProxyFilterScope(tx, `SELECT up.workspace_id, up.proxy_id, up.state, up.pause_reason FROM user_proxies up `+where, args...)
@@ -698,6 +731,62 @@ rows AS (
 	LEFT JOIN latest ON latest.proxy_id = p.id AND latest.checking_workspace_id = up.workspace_id
 	LEFT JOIN anonymity_levels al ON al.id = latest.level_id
 	LEFT JOIN health ON health.proxy_id = p.id AND health.checking_workspace_id = up.workspace_id
+),
+changed AS MATERIALIZED (
+	SELECT rows.*, existing.proxy_id IS NOT NULL AS projected
+	FROM rows
+	LEFT JOIN user_proxy_filter_indexes existing
+		ON existing.workspace_id = rows.workspace_id AND existing.proxy_id = rows.proxy_id
+	WHERE ROW(
+			existing.state, existing.pause_reason, existing.host,
+			existing.ip_address, existing.port, existing.country,
+			existing.estimated_type, existing.anonymity_level, existing.alive,
+			existing.latest_check, existing.response_time, existing.attempt,
+			existing.health_overall, existing.health_http, existing.health_https,
+			existing.health_socks4, existing.health_socks5, existing.alive_http,
+			existing.alive_https, existing.alive_socks4, existing.alive_socks5,
+			existing.reputation_label, existing.reputation_score
+		) IS DISTINCT FROM ROW(
+			rows.state, rows.pause_reason, rows.host,
+			rows.ip_address, rows.port, rows.country,
+			rows.estimated_type, rows.anonymity_level, rows.alive,
+			rows.latest_check, rows.response_time, rows.attempt,
+			rows.health_overall, rows.health_http, rows.health_https,
+			rows.health_socks4, rows.health_socks5, rows.alive_http,
+			rows.alive_https, rows.alive_socks4, rows.alive_socks5,
+			rows.reputation_label, rows.reputation_score
+		)
+),
+inserting AS MATERIALIZED (
+	SELECT w.id
+	FROM (SELECT DISTINCT workspace_id FROM changed WHERE NOT projected ORDER BY workspace_id) c
+	JOIN LATERAL (SELECT w.id FROM workspaces w WHERE w.id = c.workspace_id FOR KEY SHARE) w ON TRUE
+),
+insertable AS MATERIALIZED (
+	SELECT up.workspace_id, up.proxy_id
+	FROM (
+		SELECT workspace_id, proxy_id FROM changed
+		WHERE NOT projected AND (SELECT COUNT(*) FROM inserting) >= 0
+		ORDER BY workspace_id, proxy_id
+	) c
+	JOIN LATERAL (
+		SELECT up.workspace_id, up.proxy_id FROM user_proxies up
+		WHERE up.workspace_id = c.workspace_id AND up.proxy_id = c.proxy_id
+		FOR KEY SHARE
+	) up ON TRUE
+),
+updatable AS MATERIALIZED (
+	SELECT ufi.workspace_id, ufi.proxy_id
+	FROM (
+		SELECT workspace_id, proxy_id FROM changed
+		WHERE projected AND (SELECT COUNT(*) FROM insertable) >= 0
+		ORDER BY workspace_id, proxy_id
+	) c
+	JOIN LATERAL (
+		SELECT ufi.workspace_id, ufi.proxy_id FROM user_proxy_filter_indexes ufi
+		WHERE ufi.workspace_id = c.workspace_id AND ufi.proxy_id = c.proxy_id
+		FOR NO KEY UPDATE
+	) ufi ON TRUE
 )
 INSERT INTO user_proxy_filter_indexes (
 	workspace_id, proxy_id, state, pause_reason, host, ip_address, port,
@@ -714,30 +803,8 @@ SELECT
 	health_overall, health_http, health_https, health_socks4, health_socks5,
 	alive_http, alive_https, alive_socks4, alive_socks5,
 	reputation_label, reputation_score, CURRENT_TIMESTAMP
-FROM rows
-WHERE NOT EXISTS (
-	SELECT 1 FROM user_proxy_filter_indexes existing
-	WHERE existing.workspace_id = rows.workspace_id AND existing.proxy_id = rows.proxy_id
-		AND ROW(
-			existing.state, existing.pause_reason, existing.host,
-			existing.ip_address, existing.port, existing.country,
-			existing.estimated_type, existing.anonymity_level, existing.alive,
-			existing.latest_check, existing.response_time, existing.attempt,
-			existing.health_overall, existing.health_http, existing.health_https,
-			existing.health_socks4, existing.health_socks5, existing.alive_http,
-			existing.alive_https, existing.alive_socks4, existing.alive_socks5,
-			existing.reputation_label, existing.reputation_score
-		) IS NOT DISTINCT FROM ROW(
-			rows.state, rows.pause_reason, rows.host,
-			rows.ip_address, rows.port, rows.country,
-			rows.estimated_type, rows.anonymity_level, rows.alive,
-			rows.latest_check, rows.response_time, rows.attempt,
-			rows.health_overall, rows.health_http, rows.health_https,
-			rows.health_socks4, rows.health_socks5, rows.alive_http,
-			rows.alive_https, rows.alive_socks4, rows.alive_socks5,
-			rows.reputation_label, rows.reputation_score
-		)
-)
+FROM changed
+JOIN (SELECT * FROM insertable UNION ALL SELECT * FROM updatable) writable USING (workspace_id, proxy_id)
 ORDER BY workspace_id, proxy_id
 ON CONFLICT (workspace_id, proxy_id) DO UPDATE SET
 	state = EXCLUDED.state,
@@ -791,6 +858,18 @@ WHERE ROW(
 	// ON CONFLICT still checks again after acquiring a changed row's lock. This
 	// keeps duplicate invalidations from locking unchanged projection rows and
 	// preserves UpdatedAt, while concurrent changes retain the conflict guard.
+	//
+	// The snapshot can still show a route whose deletion commits while this
+	// statement runs, and INSERT would write it back for good. So a changed row
+	// must be locked where it lives before it is written: an existing projection
+	// row by its own lock, which its deletion conflicts with, and only a missing
+	// one by its ownership row. Locking skips rows that are gone by then.
+	//
+	// The order is the deletions' own: workspace, ownership, projection, each by
+	// key. Account deletion removes projection rows before ownership rows, but
+	// holds the workspace first; the insert's foreign key needs that lock anyway.
+	// Sorted input and LATERAL keep every step an ordered key lookup; a plain
+	// join may scan the whole table instead.
 	if err := tx.Exec(query, args...).Error; err != nil {
 		return fmt.Errorf("read model: refresh proxy filter index: %w", err)
 	}
@@ -834,8 +913,11 @@ func RefreshWorkspaceScrapeSourceStatsForWorkspaceSites(tx *gorm.DB, workspaceID
 }
 
 func refreshWorkspaceScrapeSourceStatsForProxyIDs(tx *gorm.DB, proxyIDs []uint64) error {
-	if tx == nil || len(proxyIDs) == 0 || !tx.Migrator().HasTable(&domain.WorkspaceScrapeSourceStat{}) {
+	if tx == nil || len(proxyIDs) == 0 {
 		return nil
+	}
+	if exists, err := hasTable(tx, "user_scrape_source_stats"); err != nil || !exists {
+		return err
 	}
 
 	for start := 0; start < len(proxyIDs); start += pg.DeleteChunkSize {
@@ -905,8 +987,7 @@ func flushDirtySourceStats(ctx context.Context) bool {
 	}
 	refreshCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	err := RefreshWorkspaceScrapeSourceStats(pg.DB.WithContext(refreshCtx), "WHERE (uss.workspace_id, ss.id) IN ?", values)
-	// HasTable can hide a canceled schema lookup behind a false result. Keep
-	// the batch even if cancellation raced an otherwise successful refresh.
+	// Keep the batch even if cancellation raced an otherwise successful refresh.
 	if err == nil {
 		err = refreshCtx.Err()
 	}
@@ -964,10 +1045,10 @@ JOIN user_scrape_site uss
 		return nil
 	}
 
-	if !db.Migrator().HasTable(&domain.WorkspaceScrapeSourceStat{}) ||
-		!db.Migrator().HasTable(&domain.ProxyScrapeSite{}) ||
-		!db.Migrator().HasTable(&domain.WorkspaceScrapeSite{}) {
-		return nil
+	for _, table := range []string{"user_scrape_source_stats", "proxy_scrape_site", "user_scrape_site"} {
+		if exists, err := hasTable(db, table); err != nil || !exists {
+			return err
+		}
 	}
 
 	byWorkspace := groupWorkspaceProxyPairs(pairs)
@@ -996,8 +1077,11 @@ JOIN user_scrape_site uss
 }
 
 func RefreshWorkspaceScrapeSourceStatsForWorkspaceProxyIDs(tx *gorm.DB, workspaceID uint, proxyIDs []uint64) error {
-	if tx == nil || workspaceID == 0 || len(proxyIDs) == 0 || !tx.Migrator().HasTable(&domain.WorkspaceScrapeSourceStat{}) {
+	if tx == nil || workspaceID == 0 || len(proxyIDs) == 0 {
 		return nil
+	}
+	if exists, err := hasTable(tx, "user_scrape_source_stats"); err != nil || !exists {
+		return err
 	}
 
 	affectedSiteIDs := make([]uint64, 0)
@@ -1049,8 +1133,11 @@ func RefreshWorkspaceScrapeSourceStatsForWorkspaceProxyIDs(tx *gorm.DB, workspac
 }
 
 func RefreshWorkspaceScrapeSourceStats(tx *gorm.DB, where string, args ...interface{}) error {
-	if tx == nil || !tx.Migrator().HasTable(&domain.WorkspaceScrapeSourceStat{}) {
+	if tx == nil {
 		return nil
+	}
+	if exists, err := hasTable(tx, "user_scrape_source_stats"); err != nil || !exists {
+		return err
 	}
 
 	// Materialize target sources, surviving links, and deduplicated candidate

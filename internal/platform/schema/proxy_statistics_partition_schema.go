@@ -428,13 +428,13 @@ type proxyStatisticsPartitionInfo struct {
 func ListProxyStatisticsPartitions(db *gorm.DB) ([]proxyStatisticsPartitionInfo, error) {
 	var rows []struct {
 		PartitionName string
-		UpperBoundRaw sql.NullString
+		UpperBound    sql.NullTime
 	}
 
 	query := `
 SELECT
 	child.relname AS partition_name,
-	(regexp_match(pg_get_expr(child.relpartbound, child.oid), $$TO \('([^']+)'\)$$))[1] AS upper_bound
+	(regexp_match(pg_get_expr(child.relpartbound, child.oid), $$TO \('([^']+)'\)$$))[1]::timestamptz AS upper_bound
 FROM pg_inherits i
 JOIN pg_class parent ON parent.oid = i.inhparent
 JOIN pg_class child ON child.oid = i.inhrelid
@@ -450,30 +450,41 @@ ORDER BY upper_bound ASC`
 
 	out := make([]proxyStatisticsPartitionInfo, 0, len(rows))
 	for _, row := range rows {
-		if !row.UpperBoundRaw.Valid {
+		// A partition without an upper timestamp never expires.
+		if !row.UpperBound.Valid {
 			continue
-		}
-		parsed, err := time.Parse("2006-01-02 15:04:05-07", row.UpperBoundRaw.String)
-		if err != nil {
-			return nil, err
 		}
 		out = append(out, proxyStatisticsPartitionInfo{
 			Name:       row.PartitionName,
-			UpperBound: parsed.UTC(),
+			UpperBound: row.UpperBound.Time.UTC(),
 		})
 	}
 
 	return out, nil
 }
 
+// PartitionHasLatestStatisticReferences reports whether latest evidence still
+// points at a row of the partition. Row retention deletes every other expired
+// row first, so the oldest remaining row usually answers in two index probes.
+// Otherwise one scan of the latest rows probes the partition's primary key for
+// those inside its time range; joining both tables would read the whole
+// partition, which can hold a month of checks.
 func PartitionHasLatestStatisticReferences(db *gorm.DB, partition string) (bool, error) {
-	query := fmt.Sprintf(`
+	query := strings.ReplaceAll(`
 SELECT EXISTS (
 	SELECT 1
+	FROM (SELECT created_at, id FROM {partition} ORDER BY created_at, id LIMIT 1) oldest
+	JOIN proxy_latest_statistics pls ON pls.checked_at = oldest.created_at AND pls.statistic_id = oldest.id
+) OR EXISTS (
+	SELECT 1
 	FROM proxy_latest_statistics pls
-	JOIN %s part ON part.created_at = pls.checked_at AND part.id = pls.statistic_id
-	LIMIT 1
-)`, pg.QuoteIdentifier(partition))
+	WHERE pls.checked_at BETWEEN (SELECT MIN(created_at) FROM {partition}) AND (SELECT MAX(created_at) FROM {partition})
+	  AND EXISTS (
+		SELECT 1 FROM {partition} part
+		WHERE part.created_at = pls.checked_at AND part.id = pls.statistic_id
+		OFFSET 0
+	  )
+)`, "{partition}", pg.QuoteIdentifier(partition))
 
 	var exists bool
 	if err := db.Raw(query).Scan(&exists).Error; err != nil {
