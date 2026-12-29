@@ -26,8 +26,8 @@ var (
 )
 
 // RunProxyGeoRefreshPass makes one pass over the stored routes and updates
-// their GeoLite country and type. It was database.RunProxyGeoRefresh; the
-// routine's leader-locked trigger keeps the name RunProxyGeoRefresh.
+// their GeoLite country and type. It was database.RunProxyGeoRefresh. Only the
+// elected refresh routine runs it.
 func RunProxyGeoRefreshPass(ctx context.Context, batchSize int) (int64, int64, error) {
 	if ctx == nil {
 		ctx = context.Background()

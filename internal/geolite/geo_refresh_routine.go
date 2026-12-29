@@ -17,7 +17,8 @@ const (
 	proxyGeoRefreshFallbackTicker = 24 * time.Hour
 )
 
-var runProxyGeoRefreshLeaderTaskOnce = support.RunLeaderTaskOnce
+// proxyGeoRefreshRequests holds the reason for at most one pending extra pass.
+var proxyGeoRefreshRequests = make(chan string, 1)
 
 func StartProxyGeoRefreshRoutine(ctx context.Context) {
 	if ctx == nil {
@@ -69,6 +70,11 @@ func runProxyGeoRefreshLoop(ctx context.Context, intervalValue *atomic.Value, up
 	ticker := time.NewTicker(currentInterval)
 	defer ticker.Stop()
 
+	// The first pass as leader covers a request from before the election.
+	select {
+	case <-proxyGeoRefreshRequests:
+	default:
+	}
 	refreshOnce(ctx, "startup")
 
 	for {
@@ -77,6 +83,8 @@ func runProxyGeoRefreshLoop(ctx context.Context, intervalValue *atomic.Value, up
 			return
 		case <-ticker.C:
 			refreshOnce(ctx, "scheduled")
+		case reason := <-proxyGeoRefreshRequests:
+			refreshOnce(ctx, reason)
 		case <-updateSignal:
 			newInterval := intervalValue.Load().(time.Duration)
 			if newInterval <= 0 {
@@ -92,24 +100,16 @@ func runProxyGeoRefreshLoop(ctx context.Context, intervalValue *atomic.Value, up
 	}
 }
 
-// RunProxyGeoRefresh triggers a single proxy geo refresh immediately while
-// respecting the existing leader lock so only one instance updates the database.
-func RunProxyGeoRefresh(ctx context.Context, reason string) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	err := runProxyGeoRefreshLeaderTaskOnce(ctx, proxyGeoRefreshLockKey, support.DefaultLeadershipTTL, func(leaderCtx context.Context) error {
-		refreshOnce(leaderCtx, reason)
-		return nil
-	})
-	switch {
-	case errors.Is(err, support.ErrLeaderLockNotAcquired):
-		log.Debug("Proxy geo refresh skipped: leader lock not acquired", "reason", reason)
-	case errors.Is(err, context.Canceled):
-		log.Info("Proxy geo refresh canceled before start", "reason", reason)
-	case err != nil:
-		log.Error("Proxy geo refresh trigger failed", "reason", reason, "error", err)
+// requestProxyGeoRefresh asks for a pass outside the schedule because this
+// process loaded new GeoLite databases. The refresh routine holds its lease
+// between passes, so only its loop may run one: the leader serves the request,
+// and every other instance leaves the pass to the leader, which requests its
+// own when it loads the same databases from Redis.
+func requestProxyGeoRefresh(reason string) {
+	select {
+	case proxyGeoRefreshRequests <- reason:
+	default:
+		// The pass that is already pending will read the same databases.
 	}
 }
 

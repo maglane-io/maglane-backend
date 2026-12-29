@@ -20,7 +20,7 @@ const (
 
 var (
 	updateGeoLiteDatabases = UpdateDatabases
-	runProxyGeoRefreshNow  = RunProxyGeoRefresh
+	runProxyGeoRefreshNow  = requestProxyGeoRefresh
 )
 
 func StartGeoLiteUpdateRoutine(ctx context.Context) {
@@ -131,7 +131,7 @@ func triggerGeoLiteUpdate(ctx context.Context, reason string, force bool) {
 		log.Error("GeoLite update failed", "reason", reason, "error", err)
 	case updated:
 		log.Info("GeoLite databases updated", "reason", reason)
-		runProxyGeoRefreshNow(ctx, "geolite-"+reason)
+		runProxyGeoRefreshNow("geolite-" + reason)
 	default:
 		log.Debug("GeoLite update skipped", "reason", reason)
 	}
