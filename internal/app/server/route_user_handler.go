@@ -391,7 +391,7 @@ func saveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if hasNewBlacklistSources(previousCfg.BlacklistSources, newConfig.BlacklistSources) {
-		go blacklist.RunRefresh(context.Background(), "config-save", true)
+		go blacklist.RunRefresh(context.Background(), "config-save")
 	}
 	response := map[string]any{"message": "Configuration updated successfully"}
 	if cleanupWarning != "" {

@@ -7,6 +7,6 @@ type BlacklistedIP struct {
 	// IP holds a normalized IPv4 or IPv6 address string.
 	IP string `gorm:"type:inet;uniqueIndex;not null"`
 
-	// Source records the last blacklist source that reported this IP.
+	// Source lists the blacklist sources that reported this IP, one per line.
 	Source string `gorm:"size:512;not null;default:''"`
 }
