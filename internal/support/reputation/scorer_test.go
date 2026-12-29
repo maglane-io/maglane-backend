@@ -8,6 +8,28 @@ import (
 	"time"
 )
 
+func TestSlowMedianDoesNotWrapIntoFullLatencyScore(t *testing.T) {
+	metrics := Metrics{TotalChecks: 2, SuccessfulChecks: 2, ResponseTimesMS: []uint16{33000, 33000}}
+	signals := ScoreCompact(metrics, time.Now(), nil).Signals
+	if signals.LatencyMedianMS == nil {
+		t.Fatal("no latency median")
+	}
+	if *signals.LatencyMedianMS != 33000 || signals.LatencyScore != 0 {
+		t.Fatalf("median = %v, latency score = %v, want 33000 and 0", *signals.LatencyMedianMS, signals.LatencyScore)
+	}
+}
+
+func TestPerfectRouteScoresExactly100(t *testing.T) {
+	now := time.Now()
+	metrics := Metrics{
+		TotalChecks: 20, SuccessfulChecks: 20, ResponseTimesMS: []uint16{120}, LatestCheck: &now, LatestSuccess: &now,
+		BestAnonymity: "elite", EstimatedType: "residential",
+	}
+	if score := Score(metrics, now, nil).Score; score > 100 || score < 100-1e-9 {
+		t.Fatalf("score = %v, want 100", score)
+	}
+}
+
 func TestScoreCompactMatchesScoreJSON(t *testing.T) {
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 	recent := now.Add(-10 * time.Minute)

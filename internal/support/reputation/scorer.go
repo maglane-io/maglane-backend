@@ -284,7 +284,7 @@ func median(values []uint16) (float64, bool) {
 	slices.Sort(sorted)
 	mid := n / 2
 	if n%2 == 0 {
-		return float64(sorted[mid-1]+sorted[mid]) / 2, true
+		return (float64(sorted[mid-1]) + float64(sorted[mid])) / 2, true
 	}
 	return float64(sorted[mid]), true
 }

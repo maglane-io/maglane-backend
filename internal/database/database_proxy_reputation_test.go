@@ -359,9 +359,9 @@ func TestPruneExpiredWindowProtocols(t *testing.T) {
 	}
 }
 
-// Latency does not affect scores yet, but every read path must still see the
-// stored response time instead of zero.
-func TestReputationReadPathsKeepResponseTime(t *testing.T) {
+// Every read path must see the stored response time, and only successful checks
+// may count: a failed check stores how long it took to fail.
+func TestReputationScoresResponseTimesOfSuccessfulChecks(t *testing.T) {
 	onSQLiteAndPostgres(t, func(t *testing.T, db *gorm.DB) {
 		if err := db.Create(&domain.Protocol{ID: 1, Name: "http"}).Error; err != nil {
 			t.Fatal(err)
@@ -375,14 +375,14 @@ func TestReputationReadPathsKeepResponseTime(t *testing.T) {
 			t.Fatal(err)
 		}
 		checkedAt := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
-		check := func(responseTime uint16, at time.Time) {
+		check := func(alive bool, responseTime uint16, at time.Time) {
 			t.Helper()
-			stat := domain.ProxyStatistic{ProxyID: proxy.ID, JudgeID: judge.ID, ProtocolID: 1, Alive: true, ResponseTime: responseTime, CreatedAt: at}
+			stat := domain.ProxyStatistic{ProxyID: proxy.ID, JudgeID: judge.ID, ProtocolID: 1, Alive: alive, ResponseTime: responseTime, CreatedAt: at}
 			if err := db.Create(&stat).Error; err != nil {
 				t.Fatal(err)
 			}
 		}
-		assertResponseTimes := func(want ...uint16) {
+		assertResponseTimes := func(wantMedian float64, want ...uint16) {
 			t.Helper()
 			samples, err := loadReputationSamplesGeneric(db, []uint64{proxy.ID})
 			if err != nil {
@@ -395,13 +395,20 @@ func TestReputationReadPathsKeepResponseTime(t *testing.T) {
 			if !slices.Equal(got, want) {
 				t.Fatalf("generic response times = %v, want %v", got, want)
 			}
+			if err := RecalculateProxyReputations(context.Background(), []uint64{proxy.ID}); err != nil {
+				t.Fatal(err)
+			}
+			var row domain.ProxyReputation
+			if err := db.First(&row, "proxy_id = ? AND kind = ?", proxy.ID, "http").Error; err != nil {
+				t.Fatal(err)
+			}
+			if signals := decodeReputationSignals(row.Signals); signals["latency_median_ms"] != wantMedian {
+				t.Fatalf("latency_median_ms = %v, want %v", signals["latency_median_ms"], wantMedian)
+			}
 			if !pg.IsPostgresDialect(db) {
 				return
 			}
 			// PostgreSQL scores from the stored window instead.
-			if err := RecalculateProxyReputations(context.Background(), []uint64{proxy.ID}); err != nil {
-				t.Fatal(err)
-			}
 			var window domain.ProxyReputationWindow
 			if err := db.First(&window, "proxy_id = ?", proxy.ID).Error; err != nil {
 				t.Fatal(err)
@@ -419,10 +426,12 @@ func TestReputationReadPathsKeepResponseTime(t *testing.T) {
 			}
 		}
 
-		check(350, checkedAt)
-		assertResponseTimes(350)
-		// The second refresh reads only the new check.
-		check(420, checkedAt.Add(time.Minute))
-		assertResponseTimes(420, 350)
+		check(true, 350, checkedAt)
+		assertResponseTimes(350, 350)
+		// The later refreshes read only the new check.
+		check(true, 420, checkedAt.Add(time.Minute))
+		assertResponseTimes(385, 420, 350)
+		check(false, 2, checkedAt.Add(2*time.Minute))
+		assertResponseTimes(385, 2, 420, 350)
 	})
 }

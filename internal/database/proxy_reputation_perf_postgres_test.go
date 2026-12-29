@@ -71,7 +71,7 @@ func TestRecalculateProxyReputationsExactTop20AndParityPostgres(t *testing.T) {
 			proxies := []domain.Proxy{
 				{IP: "192.0.2.10", Port: 8080, EstimatedType: "residential"}, // multi-month >20 history, 2 protocols
 				{IP: "192.0.2.11", Port: 8080, EstimatedType: "isp"},         // tied created_at timestamps
-				{IP: "192.0.2.12", Port: 8080, EstimatedType: "datacenter"},  // all dead, zero latency
+				{IP: "192.0.2.12", Port: 8080, EstimatedType: "datacenter"},  // all dead, fast failures
 				{IP: "192.0.2.13", Port: 8080, EstimatedType: "mobile"},      // AbuseIPDB only (no stats)
 				{IP: "192.0.2.14", Port: 8080, EstimatedType: "residential"}, // AbuseIPDB + stats + multi-workspace failure streak
 				{IP: "192.0.2.15", Port: 8080, EstimatedType: "residential"}, // no stats, no AbuseIPDB (should produce 0 rows)
@@ -168,11 +168,11 @@ func TestRecalculateProxyReputationsExactTop20AndParityPostgres(t *testing.T) {
 				})
 			}
 
-			// Proxy 2: 5 dead checks with 0 response time and NULL level_id.
+			// Proxy 2: 5 dead checks that failed within 3 ms, with NULL level_id.
 			for i := 0; i < 5; i++ {
 				stats = append(stats, domain.ProxyStatistic{
 					ProxyID: proxies[2].ID, JudgeID: judge.ID, ProtocolID: 3,
-					LevelID: nil, Alive: false, ResponseTime: 0, CreatedAt: now.Add(-time.Duration(i) * time.Minute),
+					LevelID: nil, Alive: false, ResponseTime: 3, CreatedAt: now.Add(-time.Duration(i) * time.Minute),
 				})
 			}
 
@@ -202,8 +202,7 @@ func TestRecalculateProxyReputationsExactTop20AndParityPostgres(t *testing.T) {
 			}
 			allIDs = append(allIDs, proxies[0].ID, 0, 9999999)
 
-			// 1. Verify cold PostgreSQL path matches generic path bit-for-bit (preserving existing
-			// latency-excluded scores and labels).
+			// 1. Verify cold PostgreSQL path matches generic path bit-for-bit.
 			deduped := dedupeAndSortProxyIDs(allIDs)
 			fixedNow := now.Add(time.Minute)
 			assertPostgresGenericParity(t, db, deduped, nil, fixedNow)
@@ -222,16 +221,17 @@ func TestRecalculateProxyReputationsExactTop20AndParityPostgres(t *testing.T) {
 				byKey[fmt.Sprintf("%d:%s", row.ProxyID, row.Kind)] = row
 			}
 
-			// Proxy 0: older elite checks (#21..#45) must not leak; latency stays excluded for parity.
+			// Proxy 0: older elite checks (#21..#45) must not leak.
 			p0HTTP := decodeReputationSignals(byKey[fmt.Sprintf("%d:http", proxies[0].ID)].Signals)
 			if p0HTTP["sample_checks"] != float64(20) || p0HTTP["sample_successes"] != float64(10) || p0HTTP["anonymity"] != "transparent" {
 				t.Fatalf("proxy 0 http leaked checks beyond top 20: %+v", p0HTTP)
 			}
-			if p0HTTP["latency_score"] != float64(0) {
-				t.Fatalf("expected latency_score=0 to preserve production scores, got %+v", p0HTTP)
+			// Its 10 successful checks took 800, 840, ... 1160 ms. The failed ones must not count.
+			if p0HTTP["latency_median_ms"] != float64(980) {
+				t.Fatalf("latency_median_ms = %v, want 980: %+v", p0HTTP["latency_median_ms"], p0HTTP)
 			}
-			if _, hasLatency := p0HTTP["latency_median_ms"]; hasLatency {
-				t.Fatalf("expected latency_median_ms omitted to preserve production scores, got %+v", p0HTTP)
+			if score, _ := p0HTTP["latency_score"].(float64); score <= 0 || score >= 1 {
+				t.Fatalf("latency_score = %v, want a partial score: %+v", p0HTTP["latency_score"], p0HTTP)
 			}
 
 			// Verify proxy_reputation_windows still captured the real response times.
@@ -250,10 +250,13 @@ func TestRecalculateProxyReputationsExactTop20AndParityPostgres(t *testing.T) {
 				t.Fatalf("proxy 1 tie-break failed: %+v", p1HTTP)
 			}
 
-			// Proxy 2: all dead -> omit recency_minutes.
+			// Proxy 2: all dead -> omit recency_minutes, and failing fast earns no latency score.
 			p2Socks := decodeReputationSignals(byKey[fmt.Sprintf("%d:socks4", proxies[2].ID)].Signals)
 			if _, ok := p2Socks["recency_minutes"]; ok {
 				t.Fatalf("expected recency_minutes omitted for all-dead proxy: %+v", p2Socks)
+			}
+			if _, ok := p2Socks["latency_median_ms"]; ok || p2Socks["latency_score"] != float64(0) {
+				t.Fatalf("expected no latency score for all-dead proxy: %+v", p2Socks)
 			}
 
 			// Proxy 3: AbuseIPDB-only -> only overall row, score = 75, no rolling window needed.
