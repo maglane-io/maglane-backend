@@ -436,8 +436,13 @@ func RemoveWorkspaceMember(workspaceID, memberUserID uint) error {
 		if err := tx.Delete(&membership).Error; err != nil {
 			return err
 		}
+		if !membership.IsDefault {
+			return nil
+		}
+		// Earlier versions could leave a user with two defaults. Keep the other
+		// one rather than marking a third workspace.
 		var replacement domain.WorkspaceMembership
-		if err := tx.Where("user_id = ?", memberUserID).Order("created_at ASC, workspace_id ASC").First(&replacement).Error; err == nil {
+		if err := tx.Where("user_id = ?", memberUserID).Order("is_default DESC, created_at ASC, workspace_id ASC").First(&replacement).Error; err == nil {
 			return tx.Model(&replacement).Update("is_default", true).Error
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err

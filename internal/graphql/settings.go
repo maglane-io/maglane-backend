@@ -3,6 +3,7 @@ package graphql
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"maglane/internal/api/dto"
 	"maglane/internal/domain"
@@ -68,55 +69,67 @@ func applyUserSettings(ctx context.Context, input map[string]interface{}) error 
 	if err := workspacesettings.ValidateCheckerLimits(timeout, retries, failureThreshold); err != nil {
 		return err
 	}
-	workspace := workspaces.GetWorkspaceByID(workspaceID)
-	if workspace.ID == 0 {
+	if workspaces.GetWorkspaceByID(workspaceID).ID == 0 {
 		return fmt.Errorf("workspace %d not found", workspaceID)
 	}
-	currentJudges := judgestore.GetWorkspaceJudges(workspaceID)
-	currentSources := scrapestore.GetScrapingSourcesOfUsers(workspaceID)
-	preference := workspaces.GetWorkspaceMemberPreference(workspaceID, userID)
-	settings := workspace.ToUserSettings(currentJudges, currentSources, preference)
-	settings.CheckerSettings = nil
+	// Only the fields the client supplied go into the save, under their REST
+	// names. The save keeps the stored value of every other field, which it
+	// reads under the workspace lock. GraphQL drops null values from input, so
+	// null means omitted, while an empty list is a value.
+	settings := dto.UserSettings{ProvidedFields: make(map[string]bool, len(input))}
+	provide := func(name string) { settings.ProvidedFields[strings.ToLower(name)] = true }
 	if raw, ok := input["checkerSettings"].(map[string]interface{}); ok {
 		parsed, err := parseCheckerSettings(raw)
 		if err != nil {
 			return err
 		}
 		settings.CheckerSettings = parsed
+		provide("checker_settings")
 	}
 	if transport, ok := input["transportProtocol"].(string); ok {
 		settings.TransportProtocol = transport
+		provide("transport_protocol")
 	}
 
 	if v, ok := input["httpProtocol"].(bool); ok {
 		settings.HTTPProtocol = v
+		provide("http_protocol")
 	}
 	if v, ok := input["httpsProtocol"].(bool); ok {
 		settings.HTTPSProtocol = v
+		provide("https_protocol")
 	}
 	if v, ok := input["socks4Protocol"].(bool); ok {
 		settings.SOCKS4Protocol = v
+		provide("socks4_protocol")
 	}
 	if v, ok := input["socks5Protocol"].(bool); ok {
 		settings.SOCKS5Protocol = v
+		provide("socks5_protocol")
 	}
 	if v, ok := input["timeout"].(int); ok {
 		settings.Timeout = uint16(v)
+		provide("timeout")
 	}
 	if v, ok := input["retries"].(int); ok {
 		settings.Retries = uint8(v)
+		provide("retries")
 	}
 	if v, ok := input["useHttpsForSocks"].(bool); ok {
 		settings.UseHttpsForSocks = v
+		provide("UseHttpsForSocks")
 	}
 	if v, ok := input["autoRemoveFailingProxies"].(bool); ok {
 		settings.AutoRemoveFailingProxies = v
+		provide("auto_remove_failing_proxies")
 	}
 	if v, ok := input["autoRemoveFailureThreshold"].(int); ok {
 		settings.AutoRemoveFailureThreshold = uint8(v)
+		provide("auto_remove_failure_threshold")
 	}
 	if v, ok := input["failureAction"].(string); ok {
 		settings.FailureAction = v
+		provide("failure_action")
 	}
 
 	if rawJudges, ok := input["judges"].([]interface{}); ok {
@@ -134,6 +147,7 @@ func applyUserSettings(ctx context.Context, input map[string]interface{}) error 
 			}
 		}
 		settings.SimpleUserJudges = judges
+		provide("judges")
 	}
 
 	if rawColumns, ok := input["proxyListColumns"].([]interface{}); ok {
@@ -144,6 +158,7 @@ func applyUserSettings(ctx context.Context, input map[string]interface{}) error 
 			}
 		}
 		settings.ProxyListColumns = columns
+		provide("proxy_list_columns")
 	}
 	if rawColumns, ok := input["scrapeSourceProxyColumns"].([]interface{}); ok {
 		columns := make([]string, 0, len(rawColumns))
@@ -153,6 +168,7 @@ func applyUserSettings(ctx context.Context, input map[string]interface{}) error 
 			}
 		}
 		settings.ScrapeSourceProxyColumns = columns
+		provide("scrape_source_proxy_columns")
 	}
 	if rawColumns, ok := input["scrapeSourceListColumns"].([]interface{}); ok {
 		columns := make([]string, 0, len(rawColumns))
@@ -162,6 +178,7 @@ func applyUserSettings(ctx context.Context, input map[string]interface{}) error 
 			}
 		}
 		settings.ScrapeSourceListColumns = columns
+		provide("scrape_source_list_columns")
 	}
 
 	if err := workspacesettings.SaveWorkspace(workspaceID, userID, settings); err != nil {

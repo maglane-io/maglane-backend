@@ -1,7 +1,6 @@
 package checkpace
 
 import (
-	"math"
 	"time"
 
 	"maglane/internal/domain"
@@ -44,8 +43,8 @@ type RouteCycle struct {
 	from, at int64
 	// next is the earliest point an owner waits for, or zero.
 	next int64
-	// settled is the last moment whose points this cycle's checks settle for
-	// the owners it serves ahead of their point, or zero.
+	// settled is the last point this cycle serves an owner ahead for, or zero.
+	// The route must not return before it is over.
 	settled int64
 	month   int32
 	paused  bool
@@ -192,7 +191,10 @@ func (s *Selection) exclude(index, owners int) {
 // it would lose checks. Its second point therefore stays pending and brings
 // the route back, so the horizon ends at the earliest such second point as
 // well: the score the route returns with must still be a watermark, and no
-// point settled ahead may lie at or after it.
+// point settled ahead may lie at or after it. For the same reason the horizon
+// ends MaxRouteInterval after the dequeue: a route is revisited within that
+// time even if no owner waits for a point that soon, and the revisit would
+// serve a later point again.
 //
 // Owners with equal or nested cadences are due together and need none of
 // this. For the others it merges most checks: see the measurements in ADR
@@ -238,7 +240,7 @@ func (c *RouteCycle) Select(owners []domain.Workspace, s *Selection) {
 	// Without a served owner there is no check to share, and it stays zero.
 	var horizon int64
 	if reached > 0 {
-		horizon = math.MaxInt64
+		horizon = c.at + revisitSpan
 		for index := range points {
 			if s.mask[index] {
 				horizon = min(horizon, points[index].g.next(c.key, c.at))
@@ -252,7 +254,6 @@ func (c *RouteCycle) Select(owners []domain.Workspace, s *Selection) {
 				horizon = min(horizon, point.g.next(c.key, point.next))
 			}
 		}
-		c.settled = horizon - 1
 	}
 	served := reached
 	for index := range points {
@@ -262,6 +263,7 @@ func (c *RouteCycle) Select(owners []domain.Workspace, s *Selection) {
 		case point.next < horizon:
 			s.mask[index] = true
 			served++
+			c.settled = max(c.settled, point.next)
 		default:
 			c.wait(point.next)
 		}
@@ -292,7 +294,9 @@ func (c *RouteCycle) wait(point int64) {
 // within MaxRouteInterval, the route is revisited at its own revisit point
 // instead. Revisit points are MaxRouteInterval apart and spread by route, so
 // an allowance refill, an upgrade or a shorter interval reaches every route
-// within that bound without all routes returning at once.
+// within that bound without all routes returning at once. If the cycle served
+// an owner ahead for a point at or after the revisit point, the route returns
+// right after that point instead, which is within the bound too.
 //
 // The result lies in the past when an owner the cycle did not serve reached a
 // point while the cycle ran. The route is then due at once, for that owner.
@@ -310,7 +314,7 @@ func (c *RouteCycle) Next(completed time.Time) time.Time {
 	if c.next != 0 && c.next-done <= revisitSpan {
 		return time.UnixMilli(c.next)
 	}
-	return time.UnixMilli(grid{span: revisitSpan}.next(phaseKey(c.routeID), done))
+	return time.UnixMilli(max(grid{span: revisitSpan}.next(phaseKey(c.routeID), done), c.settled+1))
 }
 
 // FirstRouteCheck returns when a route that is being added to the queue is
